@@ -11,6 +11,7 @@ import settingsRouter from "./settings";
 import brandingRouter from "./branding";
 import passwordResetsRouter from "./password-resets";
 import playlistsRouter from "./playlists";
+import blocklistRouter from "./blocklist";
 
 const router: IRouter = Router();
 
@@ -26,5 +27,6 @@ router.use(settingsRouter);
 router.use(brandingRouter);
 router.use(passwordResetsRouter);
 router.use(playlistsRouter);
+router.use(blocklistRouter);
 
 export default router;

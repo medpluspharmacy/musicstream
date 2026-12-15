@@ -14,6 +14,8 @@ export interface User {
   /** Admin areas this account can manage; the super admin has all of them. */
   permissions: Permission[];
   createdAt: string;
+  /** Listeners list only: matched by a blocked domain or email. */
+  blocked?: boolean;
 }
 
 export type ApprovalStatus = "pending" | "approved" | "declined";
@@ -214,6 +216,23 @@ export interface ConnectedListener {
 }
 export const listConnectedListeners = () => customFetch<ConnectedListener[]>("/api/admin/listeners/connected");
 export const signOutListener = (id: number) => customFetch<User>(`/api/admin/listeners/${id}/sign-out`, json("POST"));
+
+// --- blocklist (listener domains and emails)
+export type BlockKind = "domain" | "email";
+export interface BlocklistEntry {
+  id: number;
+  kind: BlockKind;
+  value: string;
+  reason: string | null;
+  createdAt: string;
+  createdBy: { id: number; name: string } | null;
+  /** Listener accounts this entry matches. */
+  listeners: number;
+}
+export const listBlocklist = () => customFetch<BlocklistEntry[]>("/api/admin/blocklist");
+export const addBlocklistEntry = (body: { kind: BlockKind; value: string; reason?: string }) =>
+  customFetch<BlocklistEntry & { signedOut: number }>("/api/admin/blocklist", json("POST", body));
+export const removeBlocklistEntry = (id: number) => customFetch<{ success: boolean }>(`/api/admin/blocklist/${id}`, json("DELETE"));
 
 // --- admin team (super admin only)
 export const listAdmins = () => customFetch<User[]>("/api/admin/team");

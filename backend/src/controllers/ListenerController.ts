@@ -1,13 +1,15 @@
 import { User } from "../models/index.js";
 import { toPublicUser } from "./AuthController.js";
 import { connectedNow, forget } from "../lib/presence.js";
+import BlocklistController from "./BlocklistController.js";
 
 // Admin management of listener accounts. Only role "user" rows are reachable
 // here, so admins cannot use these endpoints against other admins.
 export default class ListenerController {
   static async listAll() {
     const users = await User.findAll({ where: { role: "user" }, order: [["createdAt", "DESC"]] });
-    return users.map(toPublicUser);
+    const blocked = await BlocklistController.blockedAmong(users.map(u => u.email));
+    return users.map(u => ({ ...toPublicUser(u), blocked: blocked.has(u.email) }));
   }
 
   static async setActive(id: number, isActive: boolean) {

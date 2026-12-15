@@ -23,6 +23,7 @@ import Settings from "@/pages/settings";
 import Appearance from "@/pages/appearance";
 import { ThemeProvider } from "@/hooks/use-theme";
 import Listen from "@/pages/listen";
+import Blocklist from "@/pages/blocklist";
 
 const queryClient = new QueryClient({
   queryCache: new QueryCache({ onError: handleUnauthorized }),
@@ -48,6 +49,7 @@ const PAGES: [string, React.ComponentType, Access][] = [
   ["/media", Media, "station"],
   ["/playlist", Playlist, "station"],
   ["/listeners", Listeners, "listeners"],
+  ["/blocklist", Blocklist, "listeners"],
   ["/team", Team, "super_admin"],
   ["/integrations", Integrations, "integrations"],
   ["/settings/storage", Settings, "super_admin"],

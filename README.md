@@ -33,6 +33,15 @@ No email is sent, so resetting a password needs an admin's approval:
   npm run admin:reset-password -- admin@example.com
   ```
 
+### Blocklist
+
+**People → Blocklist** keeps listeners out by email domain or by individual email. Admins who manage listeners can use it.
+
+- Blocking a **domain** such as `example.com` also covers its subdomains (`mail.example.com`), but not lookalikes (`notexample.com`).
+- A blocked listener can't sign up, sign in or reset their password, and is signed out at once. Each person on the **Listeners** page also has a **Block** button.
+- Admin accounts are never affected, and admin emails can't be blocked; manage those under **Admin team**.
+- Unblocking lets them sign in again. Their approval and 2FA are unchanged.
+
 ### Admin roles
 
 - `super_admin` can do everything, including managing the admin team. The seeded account is the super admin.

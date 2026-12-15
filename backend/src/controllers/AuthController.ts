@@ -10,6 +10,7 @@ import {
 import { generateSecret, generateQrDataUrl, verifyToken } from "../lib/totp.js";
 import { encryptSecret, decryptSecret } from "../lib/secret-cipher.js";
 import PasswordResetController from "./PasswordResetController.js";
+import BlocklistController from "./BlocklistController.js";
 import { HttpError } from "../lib/http-error.js";
 import { effectivePermissions } from "../lib/permissions.js";
 
@@ -39,6 +40,7 @@ export default class AuthController {
     if (!ADMIN_ROLES.includes(user.role) && user.approvalStatus === "declined") {
       throw new HttpError(403, "Your request to join wasn't approved. Contact an administrator if you think this is a mistake.");
     }
+    await BlocklistController.assertNotBlocked(user);
   }
 
   /** Every sign-in needs a second factor: verify it, or set it up first. */
@@ -69,6 +71,9 @@ export default class AuthController {
     if (!name.trim()) throw new HttpError(400, "Name is required");
     if (!EMAIL_RE.test(normalizedEmail)) throw new HttpError(400, "Enter a valid email address");
     if (password.length < 8) throw new HttpError(400, "Password must be at least 8 characters");
+    if (await BlocklistController.isBlocked(normalizedEmail)) {
+      throw new HttpError(403, "Sign-ups from this email address aren't allowed. Contact an administrator if you think this is a mistake.");
+    }
     if (await User.findOne({ where: { email: normalizedEmail } })) {
       throw new HttpError(409, "An account with that email already exists");
     }
