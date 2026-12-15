@@ -12,6 +12,7 @@ import {
   Settings,
   HardDrive,
   Palette,
+  Ban,
   LogOut,
   Menu,
   X,
@@ -60,6 +61,7 @@ const NAV_STRUCTURE: NavEntry[] = [
     icon: Users,
     items: [
       { name: "Listeners", path: "/listeners", icon: Users, access: "listeners" },
+      { name: "Blocklist", path: "/blocklist", icon: Ban, access: "listeners" },
       { name: "Admin team", path: "/team", icon: ShieldCheck, access: "super_admin" },
     ],
   },

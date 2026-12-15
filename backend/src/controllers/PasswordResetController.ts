@@ -6,6 +6,7 @@ import { logger } from "../lib/logger.js";
 import { decryptSecret } from "../lib/secret-cipher.js";
 import { verifyToken } from "../lib/totp.js";
 import { forget } from "../lib/presence.js";
+import BlocklistController from "./BlocklistController.js";
 
 /** A request not approved within this long has to be made again. */
 export const RESET_REQUEST_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -56,6 +57,8 @@ export default class PasswordResetController {
       await bcrypt.compare(password, DUMMY_HASH);
       return;
     }
+    // A blocked listener can't get back in this way; the reply looks the same.
+    if (user.role === "user" && (await BlocklistController.isBlocked(user.email))) return;
     let verified = false;
     if (user.totpEnabled && user.totpSecret) {
       if (!/^\d{6}$/.test(code) || !verifyToken(decryptSecret(user.totpSecret), code)) {

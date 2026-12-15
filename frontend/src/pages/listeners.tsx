@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "wouter";
 import { Users } from "lucide-react";
 import {
   listListeners, listConnectedListeners, setListenerActive, signOutListener, resetListener2FA, approveListener, declineListener,
-  listPasswordResets, approvePasswordReset, declinePasswordReset,
+  listPasswordResets, approvePasswordReset, declinePasswordReset, addBlocklistEntry,
   errorMessage, type ConnectedListener, type PasswordResetRequest, type User,
 } from "@/lib";
 import { formatDate } from "@/lib/format";
@@ -16,10 +17,12 @@ const STATUS_COLORS = {
   awaiting_approval: "bg-violet-100 text-violet-700 border-violet-200 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30",
   awaiting_2fa: "bg-amber-100 text-amber-700 border-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30",
   declined: "bg-red-100 text-red-700 border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30",
+  blocked: "bg-red-100 text-red-700 border-red-200 dark:bg-red-500/15 dark:text-red-300 dark:border-red-500/30",
   deactivated: "bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-500/15 dark:text-slate-300 dark:border-slate-500/30",
 };
 
 function statusOf(u: User) {
+  if (u.blocked) return "blocked";
   if (!u.isActive) return "deactivated";
   if (u.approvalStatus === "pending") return "awaiting_approval";
   if (u.approvalStatus === "declined") return "declined";
@@ -233,6 +236,11 @@ export default function Listeners() {
     onSuccess: (u) => { refresh(); toast({ title: "Deactivated", description: `${u.name} can't sign in until you reactivate them.` }); },
     onError: onError("Couldn't deactivate"),
   });
+  const block = useMutation({
+    mutationFn: (u: User) => addBlocklistEntry({ kind: "email", value: u.email }),
+    onSuccess: (_e, u) => { refresh(); qc.invalidateQueries({ queryKey: ["blocklist"] }); toast({ title: "Blocked", description: `${u.name} is signed out and can't sign in again.` }); },
+    onError: onError("Couldn't block"),
+  });
   const reset = useMutation({
     mutationFn: (u: User) => resetListener2FA(u.id),
     onSuccess: (u) => { refresh(); toast({ title: "2FA reset", description: `${u.name} will set up 2FA again at next sign-in.` }); },
@@ -306,7 +314,11 @@ export default function Listeners() {
                     <td className="px-5 py-3"><StatusBadge status={statusOf(l)} colors={STATUS_COLORS} /></td>
                     <td className="px-5 py-3 hidden md:table-cell text-muted-foreground">{formatDate(l.createdAt)}</td>
                     <td className="px-5 py-3">
-                      <div className="flex justify-end gap-2">
+                      {l.blocked ? (
+                        <div className="flex justify-end">
+                          <Link href="/blocklist" className="text-sm text-primary font-medium hover:underline">Manage in Blocklist</Link>
+                        </div>
+                      ) : <div className="flex justify-end gap-2">
                         {l.isActive && l.approvalStatus !== "approved" && (
                           <Button size="sm" onClick={() => approve.mutate(l)} disabled={approve.isPending}>Approve</Button>
                         )}
@@ -326,7 +338,11 @@ export default function Listeners() {
                             {l.isActive ? "Deactivate" : "Reactivate"}
                           </Button>
                         )}
-                      </div>
+                        <Button variant="ghost" size="sm" className="text-destructive" disabled={block.isPending}
+                          onClick={() => { if (confirm(`Block ${l.name} (${l.email})? They're signed out now and can't sign up, sign in or reset their password.`)) block.mutate(l); }}>
+                          Block
+                        </Button>
+                      </div>}
                     </td>
                   </tr>
                 ))}
