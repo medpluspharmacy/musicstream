@@ -1,7 +1,8 @@
 import { FormEvent, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { HardDrive } from "lucide-react";
-import { getStorageSettings, saveStorageSettings, resetStorageSettings, errorMessage, type StorageSettings } from "@/lib";
+import { HardDrive, MoveRight } from "lucide-react";
+import { Progress } from "@/components/ui/progress";
+import { getStorageSettings, saveStorageSettings, resetStorageSettings, getStorageMove, startStorageMove, errorMessage, type StorageSettings } from "@/lib";
 import { useToast } from "@/hooks/use-toast";
 import { Button, Card, Input, Label, PageHeader, PasswordInput } from "@/components/shared";
 
@@ -38,6 +39,7 @@ function StorageForm({ settings }: { settings: StorageSettings }) {
 
   function done(res: StorageSettings, title: string) {
     qc.setQueryData(["storage-settings"], res);
+    ["storage-move", "media-health"].forEach(k => qc.invalidateQueries({ queryKey: [k] }));
     toast({ title });
   }
 
@@ -172,6 +174,65 @@ function currentLocation(s: StorageSettings) {
   return s.bucket ? `${name}: ${s.bucket}` : name;
 }
 
+/** Brings files from earlier locations (e.g. the server's disk) into where new uploads go. */
+function MoveFilesCard() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const { data } = useQuery({
+    queryKey: ["storage-move"],
+    queryFn: getStorageMove,
+    refetchInterval: q => (q.state.data?.running ? 1500 : false),
+  });
+  const start = useMutation({
+    mutationFn: startStorageMove,
+    onSuccess: (s) => { qc.setQueryData(["storage-move"], s); },
+    onError: (err) => toast({ title: "Couldn't start moving files", description: errorMessage(err), variant: "destructive" }),
+  });
+  const [announced, setAnnounced] = useState<string | null>(null);
+  if (data && !data.running && data.finishedAt && announced !== data.finishedAt) {
+    setAnnounced(data.finishedAt);
+    ["storage-settings", "media", "media-health"].forEach(k => qc.invalidateQueries({ queryKey: [k] }));
+  }
+  if (!data || (data.remaining === 0 && !data.running && !data.finishedAt)) return null;
+
+  return (
+    <Card className="p-5 max-w-3xl mt-4">
+      <div className="flex items-center gap-3">
+        <div className="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center"><MoveRight className="w-5 h-5" /></div>
+        <div>
+          <p className="font-semibold">Move files here</p>
+          <p className="text-sm text-muted-foreground">
+            {data.remaining > 0
+              ? `${data.remaining === 1 ? "1 file is" : `${data.remaining} files are`} still in an earlier location. Move them so an update can't lose them.`
+              : "Every file is in the current location."}
+          </p>
+        </div>
+      </div>
+      {data.running ? (
+        <div className="mt-4 space-y-2">
+          <Progress value={data.total ? (data.done / data.total) * 100 : 0} />
+          <p className="text-sm text-muted-foreground tabular-nums">Moving {data.done} of {data.total}…</p>
+        </div>
+      ) : (
+        <>
+          {data.finishedAt && (
+            <p className="mt-3 text-sm" role="status">
+              Last move: {data.moved} moved
+              {data.missing > 0 && <>, <span className="text-destructive font-medium">{data.missing} already missing</span> (use Replace file in the Media Library)</>}
+              {data.failed > 0 && <>, <span className="text-destructive font-medium">{data.failed} couldn't be moved</span> (try again)</>}.
+            </p>
+          )}
+          {data.remaining > 0 && (
+            <Button className="mt-4" isLoading={start.isPending} onClick={() => start.mutate()}>
+              Move {data.remaining === 1 ? "1 file" : `${data.remaining} files`} here
+            </Button>
+          )}
+        </>
+      )}
+    </Card>
+  );
+}
+
 export default function Settings() {
   const { data } = useQuery({ queryKey: ["storage-settings"], queryFn: getStorageSettings });
 
@@ -189,12 +250,14 @@ export default function Settings() {
           </div>
         </div>
         <p className="text-sm text-muted-foreground mt-3">
-          Saving tests the location with a small file, then sends new uploads there. Files already uploaded aren't moved, and keep
-          playing from where they are as long as that location and its key still work.
+          Saving tests the location with a small file, then sends new uploads there. Files already uploaded keep playing from where
+          they are; use Move files here to bring them across. On DigitalOcean App Platform, use Spaces: the server's own disk is
+          cleared on every update.
           {data && data.filesElsewhere > 0 && <> {plural(data.filesElsewhere)} in an earlier location.</>}
         </p>
         {data && <StorageForm key={`${data.source}:${data.provider}:${data.bucket}:${data.prefix}`} settings={data} />}
       </Card>
+      <MoveFilesCard />
     </div>
   );
 }

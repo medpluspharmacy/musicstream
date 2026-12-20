@@ -1,9 +1,15 @@
 import { Op } from "sequelize";
-import { MediaFile, StorageBackend, sequelize } from "../models/index.js";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+import { pipeline } from "node:stream/promises";
+import { BrandingAsset, MediaFile, StorageBackend, sequelize } from "../models/index.js";
 import { HttpError } from "../lib/http-error.js";
 import { logger } from "../lib/logger.js";
 import { decryptSecret, encryptSecret } from "../lib/secret-cipher.js";
-import { createLocalStorage, createS3Storage, environmentStorage, environmentSummary, verifyStorage, type MediaStorage } from "../lib/storage.js";
+import { UPLOAD_TMP_DIR, createLocalStorage, createS3Storage, environmentStorage, environmentSummary, isMissingFileError, verifyStorage, type MediaStorage } from "../lib/storage.js";
+import { assertPublicHost } from "../lib/ssrf.js";
 import { STORAGE_PROVIDERS, findProvider, normalizeBucket, normalizePrefix, resolveEndpoint, signingRegion } from "../lib/storage-providers.js";
 
 // One client per saved location, rebuilt when the row changes.
@@ -43,11 +49,98 @@ function connectionError(err: unknown): HttpError {
   return new HttpError(400, "Couldn't connect to the storage service. Check the region or address.");
 }
 
+interface MoveStatus {
+  running: boolean;
+  total: number;
+  done: number;
+  moved: number;
+  /** Already gone from where they were (e.g. a wiped server disk); they need replacing. */
+  missing: number;
+  failed: number;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+const IDLE: MoveStatus = { running: false, total: 0, done: 0, moved: 0, missing: 0, failed: 0, startedAt: null, finishedAt: null };
+let move: MoveStatus = { ...IDLE };
+
+type Stored = { storageKey: string | null; storageBackendId: number | null; mimeType: string; save: () => Promise<unknown> };
+
+/** Copies one file into `target`, points its row there, then removes the old copy. */
+async function moveOne(row: Stored, target: { storage: MediaStorage; backendId: number | null }) {
+  const source = await StorageController.forBackend(row.storageBackendId);
+  const oldKey = row.storageKey!;
+  const tmp = path.join(UPLOAD_TMP_DIR, `move-${randomUUID()}`);
+  try {
+    await fsp.mkdir(UPLOAD_TMP_DIR, { recursive: true });
+    await pipeline(await source.openReadStream(oldKey), fs.createWriteStream(tmp));
+    row.storageKey = await target.storage.saveFromPath(tmp, path.extname(oldKey), row.mimeType);
+    row.storageBackendId = target.backendId;
+    await row.save();
+  } finally {
+    await fsp.rm(tmp, { force: true });
+  }
+  await source.remove(oldKey).catch((err: unknown) => logger.warn({ err }, "Moved a file but couldn't remove the old copy"));
+}
+
 function activeRow() {
   return StorageBackend.findOne({ where: { isActive: true } });
 }
 
 export default class StorageController {
+  /**
+   * Whether new uploads go to this server's own disk, and whether that's a
+   * risk: on hosts like DigitalOcean App Platform the disk is wiped on every
+   * deploy. Set LOCAL_DISK_PERSISTENT=true on a server whose disk is kept.
+   */
+  static async uploadRisk() {
+    const row = await activeRow();
+    const local = row ? row.driver === "local" : environmentSummary().provider === "local";
+    return { local, atRisk: local && process.env.NODE_ENV === "production" && process.env.LOCAL_DISK_PERSISTENT !== "true" };
+  }
+
+  /** Progress of moving files into the current location, and how many are still elsewhere. */
+  static async moveStatus() {
+    const target = await StorageController.forUpload();
+    const elsewhere = (id: number | null) => (id ?? null) !== (target.backendId ?? null);
+    const [media, assets] = await Promise.all([
+      MediaFile.findAll({ where: { storageKey: { [Op.ne]: null }, missingAt: null }, attributes: ["storageBackendId"] }),
+      BrandingAsset.findAll({ attributes: ["storageBackendId"] }),
+    ]);
+    const remaining = [...media, ...assets].filter(r => elsewhere(r.storageBackendId)).length;
+    return { ...move, remaining };
+  }
+
+  /**
+   * Moves every media file and branding image into where new uploads go, one
+   * at a time in the background, so a wiped server disk can't lose them again.
+   * Files already gone are counted as missing and left for replacing.
+   */
+  static async startMove() {
+    if (move.running) return StorageController.moveStatus();
+    const target = await StorageController.forUpload();
+    const elsewhere = (id: number | null) => (id ?? null) !== (target.backendId ?? null);
+    const rows: Stored[] = [
+      ...(await MediaFile.findAll({ where: { storageKey: { [Op.ne]: null } } })).filter(m => elsewhere(m.storageBackendId)),
+      ...(await BrandingAsset.findAll()).filter(a => elsewhere(a.storageBackendId)),
+    ];
+    move = { ...IDLE, running: true, total: rows.length, startedAt: new Date().toISOString() };
+    void (async () => {
+      for (const row of rows) {
+        try {
+          await moveOne(row, target);
+          move.moved++;
+        } catch (err) {
+          if (isMissingFileError(err)) move.missing++;
+          else { move.failed++; logger.error({ err }, "Couldn't move a file to the current storage"); }
+        }
+        move.done++;
+      }
+      move.running = false;
+      move.finishedAt = new Date().toISOString();
+    })();
+    return StorageController.moveStatus();
+  }
+
   /** Where new uploads go. A null id means the server's environment settings. */
   static async forUpload(): Promise<{ storage: MediaStorage; backendId: number | null }> {
     const row = await activeRow();
@@ -101,6 +194,8 @@ export default class StorageController {
   static async save(input: Record<string, unknown>) {
     const provider = findProvider(input.provider);
     const { location, endpoint } = resolveEndpoint(provider, input.location, input.endpoint);
+    // The server's own disk has no address to check.
+    if (endpoint) await assertPublicHost(new URL(endpoint).hostname, "storage");
     const s3 = provider.driver === "s3";
     const bucket = s3 ? normalizeBucket(input.bucket) : "";
     const prefix = s3 ? normalizePrefix(input.prefix) : "";

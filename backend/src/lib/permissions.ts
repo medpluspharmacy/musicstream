@@ -3,7 +3,7 @@
  * "admin"). The super admin always has every permission and is the only one
  * who can manage other admins.
  */
-export const PERMISSIONS = ["station", "listeners", "integrations"] as const;
+export const PERMISSIONS = ["station", "listeners", "integrations", "signage"] as const;
 export type Permission = (typeof PERMISSIONS)[number];
 
 export function isPermission(value: unknown): value is Permission {

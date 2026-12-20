@@ -1,5 +1,6 @@
 import { MediaFile, Playlist, PlaylistItem, PlaylistSchedule, StationState, User, sequelize } from "../models/index.js";
 import type { StationSource } from "../models/StationState.js";
+import { AUDIO_KINDS } from "../models/MediaFile.js";
 import { generateLiveToken, generateMediaToken } from "../middlewares/auth.js";
 import { HttpError } from "../lib/http-error.js";
 import { decryptSecret } from "../lib/secret-cipher.js";
@@ -75,7 +76,8 @@ async function loadProgrammes(): Promise<Programmes> {
   const names = new Map(playlists.map(p => [p.id, p.name]));
   const byPlaylist = new Map<number, LoadedItem[]>();
   for (const it of items as LoadedItem[]) {
-    if (!it.media) continue;
+    // A file missing from storage is skipped until it's replaced; it keeps its place.
+    if (!it.media || it.media.missingAt) continue;
     const list = byPlaylist.get(it.playlistId) ?? [];
     list.push(it);
     byPlaylist.set(it.playlistId, list);
@@ -336,6 +338,7 @@ export default class StationController {
     const id = playlistId ?? await StationController.defaultPlaylistId();
     const media = await MediaFile.findByPk(mediaId);
     if (!media) throw new HttpError(404, "Media not found");
+    if (!AUDIO_KINDS.includes(media.kind)) throw new HttpError(400, "Only audio and video can go in music playlists. Use Screens → Ad playlists for images, documents and web pages.");
     return StationController.mutate(async () => {
       const max = (await PlaylistItem.max("position", { where: { playlistId: id } })) as number | null;
       return PlaylistItem.create({ mediaId, playlistId: id, position: (max ?? -1) + 1 });

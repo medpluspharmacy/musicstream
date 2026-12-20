@@ -107,7 +107,9 @@ function PlaylistItems({ playlist, canDelete, onRename, onDelete, onChanged }: {
   const { toast } = useToast();
   const [selected, setSelected] = useState("");
   const { data: items = [], isLoading, isError, error, refetch } = useQuery({ queryKey: ["playlist-items", playlist.id], queryFn: () => listPlaylistItems(playlist.id) });
-  const { data: media = [] } = useQuery({ queryKey: ["media"], queryFn: listMedia });
+  const { data: library = [] } = useQuery({ queryKey: ["media"], queryFn: listMedia });
+  // Only audio and video play on the station; images, documents and web pages are for screens.
+  const media = library.filter(m => m.kind === "audio" || m.kind === "video");
   const onError = (title: string) => (err: unknown) => toast({ title, description: errorMessage(err), variant: "destructive" });
   const add = useMutation({ mutationFn: (mediaId: number) => addToPlaylistById(playlist.id, mediaId), onSuccess: () => { setSelected(""); onChanged(); }, onError: onError("Couldn't add") });
   const remove = useMutation({ mutationFn: (itemId: number) => removePlaylistItem(playlist.id, itemId), onSuccess: onChanged, onError: onError("Couldn't remove") });
@@ -142,7 +144,7 @@ function PlaylistItems({ playlist, canDelete, onRename, onDelete, onChanged }: {
 
       {media.length === 0 ? (
         <p className="text-sm text-muted-foreground mb-4">
-          Your media library is empty. <Link href="/media" className="text-primary font-medium hover:underline">Upload media</Link> to build playlists.
+          You have no audio or video yet. <Link href="/media/audio" className="text-primary font-medium hover:underline">Upload media</Link> to build playlists.
         </p>
       ) : (
         <form className="flex flex-col sm:flex-row gap-3 mb-4" onSubmit={e => { e.preventDefault(); if (selected) add.mutate(Number(selected)); }}>

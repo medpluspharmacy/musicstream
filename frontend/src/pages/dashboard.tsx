@@ -6,6 +6,7 @@ import { formatDuration } from "@/lib/format";
 import { useAuth } from "@/hooks/use-auth";
 import { can } from "@/lib/roles";
 import { Card, PageHeader } from "@/components/shared";
+import { StorageWarnings } from "@/components/storage-warnings";
 import { useAppSettings } from "@/hooks/use-app-settings";
 import { PasswordResetsPanel } from "@/components/password-resets";
 
@@ -54,6 +55,7 @@ export default function Dashboard() {
   return (
     <div>
       <WelcomeBanner name={user?.name ?? ""} />
+      {(can(user, "station") || can(user, "signage")) && <StorageWarnings />}
 
       <Card className="p-6 mb-6">
         <div className="flex flex-col sm:flex-row sm:items-center gap-4 justify-between">

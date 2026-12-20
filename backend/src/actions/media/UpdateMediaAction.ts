@@ -8,9 +8,9 @@ export class UpdateMediaAction {
   static async handle(req: AuthRequest, res: Response): Promise<void> {
     try {
       const id = parseId(req.params.id);
-      const { title } = req.body ?? {};
-      if (typeof title !== "string" || !title.trim()) { res.status(400).json({ error: "Title is required" }); return; }
-      const updated = id && await MediaController.rename(id, title);
+      const { title, url } = req.body ?? {};
+      if (title === undefined && url === undefined) { res.status(400).json({ error: "Title is required" }); return; }
+      const updated = id && await MediaController.update(id, { title, url }, req.user!);
       if (!updated) { res.status(404).json({ error: "Media not found" }); return; }
       res.json(updated);
     } catch (err) {

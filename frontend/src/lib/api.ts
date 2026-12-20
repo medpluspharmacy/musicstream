@@ -19,7 +19,7 @@ export interface User {
 }
 
 export type ApprovalStatus = "pending" | "approved" | "declined";
-export type Permission = "station" | "listeners" | "integrations";
+export type Permission = "station" | "listeners" | "integrations" | "signage";
 
 export interface Session {
   token: string;
@@ -72,7 +72,7 @@ export interface PlaybackSettings {
   gapless: boolean;
 }
 
-export type MediaKind = "audio" | "video";
+export type MediaKind = "audio" | "video" | "image" | "document" | "webpage";
 
 export interface MediaFile {
   id: number;
@@ -84,8 +84,16 @@ export interface MediaFile {
   durationSeconds: number;
   originalName: string | null;
   createdAt: string;
+  /** In a music playlist. */
   inPlaylist: boolean;
-  streamUrl: string;
+  /** In an ad playlist for screens. */
+  inAdPlaylist: boolean;
+  /** The file couldn't be found in storage; the station and screens skip it until it's replaced. */
+  missing: boolean;
+  /** Web pages only. */
+  url: string | null;
+  /** null for web pages, which have no file. */
+  streamUrl: string | null;
 }
 
 export interface PlaylistItem {
@@ -245,20 +253,54 @@ export const removeAdmin = (id: number) => customFetch<User>(`/api/admin/team/${
 // --- media library
 export const listMedia = () => customFetch<MediaFile[]>("/api/admin/media");
 export const renameMedia = (id: number, title: string) => customFetch<MediaFile>(`/api/admin/media/${id}`, json("PATCH", { title }));
+export const updateWebPage = (id: number, body: { title?: string; url?: string }) => customFetch<MediaFile>(`/api/admin/media/${id}`, json("PATCH", body));
+export interface MediaHealth {
+  checked: number;
+  /** Ids whose file is gone from storage. */
+  missing: number[];
+  /** Files storage didn't answer for (not known to be missing). */
+  unreachable: number;
+  /** atRisk: new uploads go to a server disk that's wiped on every deploy. */
+  storage: { local: boolean; atRisk: boolean };
+}
+export const getMediaHealth = () => customFetch<MediaHealth>("/api/admin/media/health");
+export interface StorageMove {
+  running: boolean; total: number; done: number; moved: number; missing: number; failed: number;
+  startedAt: string | null; finishedAt: string | null;
+  /** Files not yet in the current location. */
+  remaining: number;
+}
+export const getStorageMove = () => customFetch<StorageMove>("/api/admin/settings/storage/move");
+export const startStorageMove = () => customFetch<StorageMove>("/api/admin/settings/storage/move", json("POST"));
+export const addWebPage = (body: { title: string; url: string }) => customFetch<MediaFile>("/api/admin/media/webpage", json("POST", body));
 export const deleteMedia = (id: number) => customFetch<{ success: boolean }>(`/api/admin/media/${id}`, json("DELETE"));
 
 /** Uploads with XHR (not fetch) so large videos can report progress. */
+/** Puts a new file into an existing item, keeping its title and its place in playlists. */
+export function replaceMediaFile(id: number, input: { file: File; durationSeconds?: number }, onProgress: (fraction: number) => void) {
+  return sendMediaFile(`/api/admin/media/${id}/file`, input, onProgress);
+}
+
 export function uploadMedia(
-  input: { file: File; title: string; durationSeconds: number },
+  /** durationSeconds: audio and video only; images and PDFs get a default time on screen. */
+  input: { file: File; title: string; durationSeconds?: number },
+  onProgress: (fraction: number) => void,
+): Promise<MediaFile> {
+  return sendMediaFile("/api/admin/media", input, onProgress);
+}
+
+function sendMediaFile(
+  url: string,
+  input: { file: File; title?: string; durationSeconds?: number },
   onProgress: (fraction: number) => void,
 ): Promise<MediaFile> {
   return new Promise((resolve, reject) => {
     const form = new FormData();
-    form.append("title", input.title);
-    form.append("durationSeconds", String(input.durationSeconds));
+    if (input.title !== undefined) form.append("title", input.title);
+    if (input.durationSeconds !== undefined) form.append("durationSeconds", String(input.durationSeconds));
     form.append("file", input.file);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", resolveApiUrl("/api/admin/media"));
+    xhr.open("POST", resolveApiUrl(url));
     const token = localStorage.getItem("token");
     if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(e.loaded / e.total); };
@@ -398,3 +440,59 @@ export function uploadBrandingImage(file: File) {
   form.append("file", file);
   return customFetch<{ ref: string; url: string }>("/api/admin/branding/images", { method: "POST", body: form });
 }
+
+// --- screens (digital signage)
+export interface AdPlaylist { id: number; name: string; createdAt: string; itemCount: number; totalSeconds: number }
+export interface AdPlaylistItem {
+  id: number;
+  position: number;
+  /** Set by the admin; null uses the default (a video then plays to its end). */
+  durationSeconds: number | null;
+  /** Seconds on screen (per page for documents). */
+  seconds: number;
+  media: { id: number; title: string; kind: MediaKind; mimeType: string; url: string | null; durationSeconds: number };
+}
+export const listAdPlaylists = () => customFetch<AdPlaylist[]>("/api/admin/signage/playlists");
+export const createAdPlaylist = (name: string) => customFetch<AdPlaylist>("/api/admin/signage/playlists", json("POST", { name }));
+export const renameAdPlaylist = (id: number, name: string) => customFetch<{ id: number; name: string }>(`/api/admin/signage/playlists/${id}`, json("PATCH", { name }));
+export const deleteAdPlaylist = (id: number) => customFetch<{ success: boolean }>(`/api/admin/signage/playlists/${id}`, json("DELETE"));
+export const listAdPlaylistItems = (id: number) => customFetch<AdPlaylistItem[]>(`/api/admin/signage/playlists/${id}/items`);
+export const addAdPlaylistItem = (id: number, mediaId: number) => customFetch<AdPlaylistItem>(`/api/admin/signage/playlists/${id}/items`, json("POST", { mediaId }));
+export const setAdItemDuration = (id: number, itemId: number, durationSeconds: number | null) =>
+  customFetch<AdPlaylistItem>(`/api/admin/signage/playlists/${id}/items/${itemId}`, json("PATCH", { durationSeconds }));
+export const removeAdPlaylistItem = (id: number, itemId: number) => customFetch<{ success: boolean }>(`/api/admin/signage/playlists/${id}/items/${itemId}`, json("DELETE"));
+export const reorderAdPlaylist = (id: number, itemIds: number[]) => customFetch<{ success: boolean }>(`/api/admin/signage/playlists/${id}/items/order`, json("PUT", { itemIds }));
+
+export interface ScheduleRule {
+  id: number;
+  playlistId: number;
+  playlistName: string;
+  /** null = every screen. */
+  screenIds: number[] | null;
+  /** 0 = Sunday … 6 = Saturday: the day the window starts. */
+  days: number[];
+  startMinute: number;
+  /** Exclusive; smaller than startMinute when it runs past midnight. */
+  endMinute: number;
+  position: number;
+}
+export type ScheduleRuleInput = Pick<ScheduleRule, "playlistId" | "screenIds" | "days" | "startMinute" | "endMinute">;
+export const listScheduleRules = () => customFetch<{ timezone: string; rules: ScheduleRule[] }>("/api/admin/signage/schedules");
+export const createScheduleRule = (body: ScheduleRuleInput) => customFetch<ScheduleRule>("/api/admin/signage/schedules", json("POST", body));
+export const updateScheduleRule = (id: number, body: ScheduleRuleInput) => customFetch<ScheduleRule>(`/api/admin/signage/schedules/${id}`, json("PATCH", body));
+export const deleteScheduleRule = (id: number) => customFetch<{ success: boolean }>(`/api/admin/signage/schedules/${id}`, json("DELETE"));
+export const reorderScheduleRules = (ids: number[]) => customFetch<{ success: boolean }>("/api/admin/signage/schedules/order", json("PUT", { ids }));
+
+export interface Screen {
+  id: number;
+  name: string;
+  online: boolean;
+  lastSeenAt: string | null;
+  pairedAt: string;
+  defaultPlaylistId: number | null;
+  playing: { playlistId: number; name: string; source: "schedule" | "default" } | null;
+}
+export const listScreens = () => customFetch<Screen[]>("/api/admin/signage/screens");
+export const claimScreen = (body: { code: string; name: string; defaultPlaylistId: number | null }) => customFetch<Screen>("/api/admin/signage/screens", json("POST", body));
+export const updateScreen = (id: number, body: { name?: string; defaultPlaylistId?: number | null }) => customFetch<Screen>(`/api/admin/signage/screens/${id}`, json("PATCH", body));
+export const removeScreen = (id: number) => customFetch<{ success: boolean }>(`/api/admin/signage/screens/${id}`, json("DELETE"));
