@@ -25,7 +25,7 @@ export class UploadMediaAction {
       }
       if (!req.file) { res.status(400).json({ error: "Choose a file to upload" }); return; }
       try {
-        const media = await MediaController.create(req.file, req.body?.title, req.body?.durationSeconds, req.user!.id);
+        const media = await MediaController.create(req.file, req.body?.title, req.body?.durationSeconds, req.user!.id, req.user!);
         res.status(201).json(media);
       } catch (err) {
         sendError(res, err, "POST /admin/media");

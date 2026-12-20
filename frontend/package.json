@@ -10,7 +10,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "jwt-decode": "^4.0.0"
+    "jwt-decode": "^4.0.0",
+    "pdfjs-dist": "4.10.38"
   },
   "devDependencies": {
     "@hookform/resolvers": "^3.10.0",

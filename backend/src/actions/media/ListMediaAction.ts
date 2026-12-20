@@ -4,9 +4,9 @@ import MediaController from "../../controllers/MediaController.js";
 import { sendError } from "../../lib/http-error.js";
 
 export class ListMediaAction {
-  static async handle(_req: AuthRequest, res: Response) {
+  static async handle(req: AuthRequest, res: Response) {
     try {
-      res.json(await MediaController.listAll());
+      res.json(await MediaController.listAll(req.user!));
     } catch (err) {
       sendError(res, err, "GET /admin/media");
     }

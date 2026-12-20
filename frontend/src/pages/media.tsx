@@ -1,8 +1,15 @@
-import { ChangeEvent, FormEvent, useRef, useState } from "react";
+import { ChangeEvent, FormEvent, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Library, Music, Video, Trash2, Pencil, ListPlus, Play, X } from "lucide-react";
-import { listMedia, uploadMedia, renameMedia, deleteMedia, addToPlaylistById, listPlaylists, errorMessage, type MediaFile } from "@/lib";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Library, Music, Video, Trash2, Pencil, ListPlus, Play, X, Image as ImageIcon, FileText, Globe, ExternalLink, Upload, FileWarning } from "lucide-react";
+import {
+  listMedia, uploadMedia, renameMedia, updateWebPage, addWebPage, deleteMedia, addToPlaylistById, listPlaylists,
+  listAdPlaylists, addAdPlaylistItem, replaceMediaFile, getMediaHealth, errorMessage, type MediaFile, type MediaKind, type User,
+} from "@/lib";
+import { StorageWarnings } from "@/components/storage-warnings";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Link } from "wouter";
+import { useAuth } from "@/hooks/use-auth";
+import { can } from "@/lib/roles";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { resolveApiUrl } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
@@ -15,10 +22,18 @@ function readDuration(file: File): Promise<number> {
     const el = document.createElement(file.type.startsWith("video/") ? "video" : "audio");
     const url = URL.createObjectURL(file);
     el.preload = "metadata";
-    el.onloadedmetadata = () => {
+    const done = () => {
       URL.revokeObjectURL(url);
       if (Number.isFinite(el.duration) && el.duration > 0) resolve(el.duration);
       else reject(new Error("Couldn't read this file's length. Try exporting it as MP3 or MP4."));
+    };
+    el.onloadedmetadata = () => {
+      // Some files (e.g. WebM from screen or phone recorders) don't state their length:
+      // seeking far past the end makes the browser work it out.
+      if (el.duration !== Infinity) return done();
+      el.ondurationchange = () => { if (Number.isFinite(el.duration)) { el.ondurationchange = null; done(); } };
+      el.currentTime = Number.MAX_SAFE_INTEGER;
+      setTimeout(() => { if (el.ondurationchange) { el.ondurationchange = null; done(); } }, 10_000);
     };
     el.onerror = () => {
       URL.revokeObjectURL(url);
@@ -29,6 +44,42 @@ function readDuration(file: File): Promise<number> {
 }
 
 const MAX_FILES = 5;
+
+const IMAGE_TYPES = "image/jpeg,image/png,image/webp,image/gif";
+
+/** One library, shown whole or by type. */
+export const MEDIA_VIEWS: Record<"all" | MediaKind, { title: string; description: string; accept?: string; pick: string; empty: string }> = {
+  all: {
+    title: "All Media",
+    description: "Music and jingles for the station, and images, videos, documents and web pages for screens.",
+    accept: `audio/*,video/*,${IMAGE_TYPES},application/pdf`,
+    pick: "Audio, video, images (JPEG, PNG, WebP, GIF) or PDF documents",
+    empty: "Upload your first file above.",
+  },
+  image: { title: "Images", description: "Pictures for screens: posters, offers and menus.", accept: IMAGE_TYPES, pick: "JPEG, PNG, WebP or GIF images", empty: "Upload your first image above." },
+  video: { title: "Videos", description: "Video adverts and clips, for screens or the station.", accept: "video/*", pick: "Video files (MP4 plays on the most screens)", empty: "Upload your first video above." },
+  audio: { title: "Audio", description: "Music, jingles and audio adverts for the station.", accept: "audio/*", pick: "Audio files (MP3 or AAC)", empty: "Upload your first audio file above." },
+  document: { title: "Documents", description: "PDFs for screens. Each page shows in turn.", accept: "application/pdf", pick: "PDF documents", empty: "Upload your first PDF above." },
+  webpage: { title: "Web Pages", description: "Web pages shown full-screen on screens, such as a live menu or dashboard.", pick: "", empty: "Add your first web page above." },
+};
+
+/** What this account may upload: music admins audio and video, screen admins images, video and PDFs. */
+function acceptFor(user: User | null) {
+  const types: string[] = [];
+  if (can(user, "station")) types.push("audio/*");
+  types.push("video/*");
+  if (can(user, "signage")) types.push(IMAGE_TYPES, "application/pdf");
+  return types.join(",");
+}
+function pickFor(user: User | null) {
+  if (can(user, "station") && can(user, "signage")) return MEDIA_VIEWS.all.pick;
+  return can(user, "station") ? "Audio or video files" : "Images (JPEG, PNG, WebP, GIF), videos or PDF documents";
+}
+
+const KIND_ICONS: Record<MediaKind, typeof Music> = { audio: Music, video: Video, image: ImageIcon, document: FileText, webpage: Globe };
+const KIND_LABELS: Record<MediaKind, string> = { audio: "Audio", video: "Video", image: "Image", document: "PDF", webpage: "Web page" };
+const isAudioVideo = (f: File) => f.type.startsWith("audio/") || f.type.startsWith("video/");
+const iconForFile = (f: File) => (f.type.startsWith("video/") ? Video : f.type.startsWith("audio/") ? Music : f.type === "application/pdf" ? FileText : ImageIcon);
 
 interface PickedFile {
   id: number;
@@ -42,7 +93,7 @@ interface PickedFile {
 let nextPickId = 1;
 const titleFor = (f: File) => f.name.replace(/\.[^.]+$/, "");
 
-function UploadCard() {
+function UploadCard({ accept, pick }: { accept: string; pick: string }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const inputRef = useRef<HTMLInputElement>(null);
@@ -73,7 +124,8 @@ function UploadCard() {
     for (const p of picked) {
       update(p.id, { error: null, progress: 0 });
       try {
-        const durationSeconds = await readDuration(p.file);
+        // Images and PDFs get a default time on screen; audio and video are checked they play.
+        const durationSeconds = isAudioVideo(p.file) ? await readDuration(p.file) : undefined;
         await uploadMedia({ file: p.file, title: p.title.trim(), durationSeconds }, progress => update(p.id, { progress }));
         done++;
         setPicked(list => list.filter(x => x.id !== p.id));
@@ -99,11 +151,12 @@ function UploadCard() {
     <Card className="p-5 mb-6">
       <form onSubmit={onSubmit} className="space-y-4">
         <div>
-          <Label>Audio or video files <span className="font-normal text-muted-foreground">(up to {MAX_FILES} at a time)</span></Label>
+          <Label htmlFor="media-files">{pick} <span className="font-normal text-muted-foreground">(up to {MAX_FILES} at a time)</span></Label>
           <input
+            id="media-files"
             ref={inputRef}
             type="file"
-            accept="audio/*,video/*"
+            accept={accept}
             multiple
             onChange={onPick}
             disabled={uploading || full}
@@ -116,9 +169,7 @@ function UploadCard() {
             {picked.map(p => (
               <li key={p.id} className="p-3 space-y-2">
                 <div className="flex items-center gap-2">
-                  {p.file.type.startsWith("video/")
-                    ? <Video className="w-4 h-4 text-muted-foreground shrink-0" />
-                    : <Music className="w-4 h-4 text-muted-foreground shrink-0" />}
+                  {(() => { const I = iconForFile(p.file); return <I className="w-4 h-4 text-muted-foreground shrink-0" />; })()}
                   <Input
                     aria-label={`Title for ${p.file.name}`}
                     value={p.title}
@@ -165,6 +216,44 @@ function UploadCard() {
   );
 }
 
+function WebPageCard() {
+  const qc = useQueryClient();
+  const { toast } = useToast();
+  const [title, setTitle] = useState("");
+  const [url, setUrl] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const add = useMutation({
+    mutationFn: () => addWebPage({ title: title.trim(), url: url.trim() }),
+    onSuccess: (m) => {
+      qc.invalidateQueries({ queryKey: ["media"] });
+      setTitle(""); setUrl("");
+      toast({ title: "Web page added", description: m.title });
+    },
+    onError: (err) => setError(errorMessage(err, "Couldn't add the web page.")),
+  });
+  return (
+    <Card className="p-5 mb-6">
+      <form onSubmit={e => { e.preventDefault(); setError(null); add.mutate(); }} className="space-y-4">
+        <div className="grid gap-4 md:grid-cols-2">
+          <div>
+            <Label htmlFor="webpage-url">Address</Label>
+            <Input id="webpage-url" type="url" placeholder="https://example.com/menu" value={url} onChange={e => setUrl(e.target.value)} required />
+          </div>
+          <div>
+            <Label htmlFor="webpage-title">Name <span className="font-normal text-muted-foreground">(optional)</span></Label>
+            <Input id="webpage-title" placeholder="e.g. Lunch menu" maxLength={200} value={title} onChange={e => setTitle(e.target.value)} />
+          </div>
+        </div>
+        <p className="text-sm text-muted-foreground">
+          Some sites don't allow being shown inside another page, and then the screen skips them. Check it on a screen after adding it.
+        </p>
+        {error && <p className="text-sm text-destructive">{error}</p>}
+        <Button type="submit" isLoading={add.isPending}>Add web page</Button>
+      </form>
+    </Card>
+  );
+}
+
 function MediaRow({ m }: { m: MediaFile }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -175,15 +264,50 @@ function MediaRow({ m }: { m: MediaFile }) {
   };
   const onError = (title: string) => (err: unknown) => toast({ title, description: errorMessage(err), variant: "destructive" });
 
+  const { user } = useAuth();
+  const music = can(user, "station") && (m.kind === "audio" || m.kind === "video");
+  const screens = can(user, "signage") && m.kind !== "audio";
   const rename = useMutation({ mutationFn: (t: string) => renameMedia(m.id, t), onSuccess: refresh, onError: onError("Couldn't rename") });
+  const replaceInput = useRef<HTMLInputElement>(null);
+  const [replacing, setReplacing] = useState<number | null>(null);
+  async function onReplace(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      setReplacing(0);
+      const durationSeconds = isAudioVideo(file) ? await readDuration(file) : undefined;
+      await replaceMediaFile(m.id, { file, durationSeconds }, setReplacing);
+      ["media", "media-health", "playlist-items", "ad-playlist-items", "now-playing", "station"].forEach(k => qc.invalidateQueries({ queryKey: [k] }));
+      toast({ title: "File replaced", description: `${m.title} keeps its place in every playlist.` });
+    } catch (err) {
+      toast({ title: "Couldn't replace the file", description: errorMessage(err), variant: "destructive" });
+    } finally {
+      setReplacing(null);
+    }
+  }
+  const replaceAccept = m.kind === "audio" || m.kind === "video" ? "audio/*,video/*" : m.kind === "image" ? IMAGE_TYPES : "application/pdf";
+  const editPage = useMutation({ mutationFn: (b: { title: string; url: string }) => updateWebPage(m.id, b), onSuccess: refresh, onError: onError("Couldn't update the web page") });
   const remove = useMutation({ mutationFn: () => deleteMedia(m.id), onSuccess: refresh, onError: onError("Couldn't delete") });
-  const { data: playlists = [] } = useQuery({ queryKey: ["playlists"], queryFn: listPlaylists });
+  const { data: playlists = [] } = useQuery({ queryKey: ["playlists"], queryFn: listPlaylists, enabled: music });
+  const { data: adPlaylists = [] } = useQuery({ queryKey: ["ad-playlists"], queryFn: listAdPlaylists, enabled: screens });
+  const addAd = useMutation({
+    mutationFn: (p: { id: number; name: string }) => addAdPlaylistItem(p.id, m.id),
+    onSuccess: (_r, p) => {
+      qc.invalidateQueries({ queryKey: ["media"] });
+      ["ad-playlists", "ad-playlist-items"].forEach(k => qc.invalidateQueries({ queryKey: [k] }));
+      toast({ title: `Added to ${p.name}`, description: m.title });
+    },
+    onError: onError("Couldn't add to the ad playlist"),
+  });
   const add = useMutation({
     mutationFn: (p: { id: number; name: string }) => addToPlaylistById(p.id, m.id),
     onSuccess: (_r, p) => { refresh(); qc.invalidateQueries({ queryKey: ["playlists"] }); qc.invalidateQueries({ queryKey: ["playlist-items"] }); toast({ title: `Added to ${p.name}`, description: m.title }); },
     onError: onError("Couldn't add to playlist"),
   });
-  const Icon = m.kind === "video" ? Video : Music;
+  const Icon = KIND_ICONS[m.kind] ?? Music;
+  const canPreview = m.kind === "audio" || m.kind === "video" || m.kind === "image";
+  const openHref = m.kind === "webpage" ? m.url : m.kind === "document" && m.streamUrl ? resolveApiUrl(m.streamUrl) : null;
 
   return (
     <li className="px-5 py-3">
@@ -193,43 +317,99 @@ function MediaRow({ m }: { m: MediaFile }) {
         </div>
         <div className="flex-1 min-w-0">
           <p className="font-medium truncate">{m.title}</p>
-          <p className="text-xs text-muted-foreground">
-            {formatDuration(m.durationSeconds)} · {formatBytes(m.sizeBytes)}
+          <p className="text-xs text-muted-foreground truncate">
+            {m.kind === "webpage"
+              ? m.url
+              : m.kind === "audio" || m.kind === "video"
+                ? `${formatDuration(m.durationSeconds)} · ${formatBytes(m.sizeBytes)}`
+                : `${KIND_LABELS[m.kind]} · ${formatBytes(m.sizeBytes)}`}
             {m.inPlaylist && <span className="ml-2 text-primary font-medium">In playlist</span>}
+            {m.inAdPlaylist && <span className="ml-2 text-primary font-medium">On screens</span>}
+            {m.missing && <span className="ml-2 text-destructive font-semibold inline-flex items-center gap-1"><FileWarning className="w-3.5 h-3.5" />Missing file</span>}
           </p>
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          <Button variant="ghost" size="sm" aria-label={previewing ? "Close preview" : "Preview"} onClick={() => setPreviewing(p => !p)}>
-            {previewing ? <X className="w-4 h-4" /> : <Play className="w-4 h-4" />}
-          </Button>
-          <Button variant="ghost" size="sm" aria-label="Rename" onClick={() => {
-            const t = prompt("New title", m.title);
-            if (t?.trim() && t.trim() !== m.title) rename.mutate(t.trim());
+          {canPreview && (
+            <Button variant="ghost" size="sm" aria-label={previewing ? "Close preview" : "Preview"} onClick={() => setPreviewing(p => !p)}>
+              {previewing ? <X className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            </Button>
+          )}
+          {openHref && (
+            <a href={openHref} target="_blank" rel="noopener noreferrer" aria-label="Open in a new tab"
+              className="inline-flex items-center justify-center rounded-xl px-3 py-1.5 hover:bg-muted">
+              <ExternalLink className="w-4 h-4" />
+            </a>
+          )}
+          {m.kind !== "webpage" && (
+            <>
+              <input ref={replaceInput} type="file" accept={replaceAccept} className="hidden" onChange={onReplace} aria-label={`New file for ${m.title}`} />
+              <Button variant={m.missing ? "outline" : "ghost"} size="sm" aria-label={`Replace file for ${m.title}`} title="Replace file"
+                isLoading={replacing !== null} onClick={() => replaceInput.current?.click()}>
+                <Upload className="w-4 h-4" />{m.missing && <span className="ml-1.5">Replace file</span>}
+              </Button>
+            </>
+          )}
+          <Button variant="ghost" size="sm" aria-label={m.kind === "webpage" ? "Edit" : "Rename"} onClick={() => {
+            const t = prompt("Name", m.title);
+            if (t === null) return;
+            if (m.kind === "webpage") {
+              const u = prompt("Web page address", m.url ?? "");
+              if (u === null) return;
+              if ((t.trim() && t.trim() !== m.title) || (u.trim() && u.trim() !== m.url)) editPage.mutate({ title: t.trim() || m.title, url: u.trim() || m.url! });
+            } else if (t.trim() && t.trim() !== m.title) rename.mutate(t.trim());
           }}>
             <Pencil className="w-4 h-4" />
           </Button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" aria-label="Add to playlist" isLoading={add.isPending}>
-                <ListPlus className="w-4 h-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuLabel>Add to playlist</DropdownMenuLabel>
-              {playlists.map(p => (
-                <DropdownMenuItem key={p.id} onSelect={() => add.mutate(p)}>{p.name}</DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
+          {(music || screens) && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="sm" aria-label="Add to playlist" isLoading={add.isPending || addAd.isPending}>
+                  <ListPlus className="w-4 h-4" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                {music && (
+                  <>
+                    <DropdownMenuLabel>Music playlists</DropdownMenuLabel>
+                    {playlists.map(p => (
+                      <DropdownMenuItem key={p.id} onSelect={() => add.mutate(p)}>{p.name}</DropdownMenuItem>
+                    ))}
+                  </>
+                )}
+                {music && screens && <DropdownMenuSeparator />}
+                {screens && (
+                  <>
+                    <DropdownMenuLabel>Ad playlists (screens)</DropdownMenuLabel>
+                    {adPlaylists.length === 0 && (
+                      <DropdownMenuItem asChild><Link href="/signage/playlists">Create an ad playlist…</Link></DropdownMenuItem>
+                    )}
+                    {adPlaylists.map(p => (
+                      <DropdownMenuItem key={`ad-${p.id}`} onSelect={() => addAd.mutate(p)}>{p.name}</DropdownMenuItem>
+                    ))}
+                  </>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <Button variant="ghost" size="sm" aria-label="Delete" onClick={() => {
-            const warn = m.inPlaylist ? " It will also be removed from the playlist." : "";
+            const where = [m.inPlaylist && "music playlists", m.inAdPlaylist && "ad playlists"].filter(Boolean).join(" and ");
+            const warn = where ? ` It will also be removed from ${where}.` : "";
             if (confirm(`Delete "${m.title}"?${warn}`)) remove.mutate();
           }}>
             <Trash2 className="w-4 h-4 text-destructive" />
           </Button>
         </div>
       </div>
-      {previewing && (
+      {replacing !== null && (
+        <div className="mt-3 flex items-center gap-3">
+          <Progress value={replacing * 100} className="flex-1" />
+          <span className="text-xs tabular-nums text-muted-foreground w-10 text-right">{Math.round(replacing * 100)}%</span>
+        </div>
+      )}
+      {previewing && m.kind === "image" && m.streamUrl && (
+        <img src={resolveApiUrl(m.streamUrl)} alt={m.title} className="mt-3 max-h-80 rounded-xl bg-muted object-contain" />
+      )}
+      {previewing && m.streamUrl && (m.kind === "audio" || m.kind === "video") && (
         <video
           src={resolveApiUrl(m.streamUrl)}
           controls
@@ -241,17 +421,42 @@ function MediaRow({ m }: { m: MediaFile }) {
   );
 }
 
-export default function Media() {
-  const { data: media = [], isLoading, isError, error, refetch } = useQuery({ queryKey: ["media"], queryFn: listMedia });
+export default function Media({ kind = "all" }: { kind?: "all" | MediaKind }) {
+  const { user } = useAuth();
+  const { data: listed = [], isLoading, isError, error, refetch } = useQuery({ queryKey: ["media"], queryFn: listMedia });
+  // The storage check may finish after the list loads; mark what it found straight away.
+  const { data: health } = useQuery({ queryKey: ["media-health"], queryFn: getMediaHealth, staleTime: 60_000 });
+  const all = useMemo(() => {
+    if (!health) return listed;
+    const gone = new Set(health.missing);
+    return listed.map(m => (m.streamUrl && gone.has(m.id) !== m.missing ? { ...m, missing: gone.has(m.id) } : m));
+  }, [listed, health]);
+  const [onlyMissing, setOnlyMissing] = useState(false);
+  const view = MEDIA_VIEWS[kind];
+  const ofKind = kind === "all" ? all : all.filter(m => m.kind === kind);
+  const media = onlyMissing ? ofKind.filter(m => m.missing) : ofKind;
 
   return (
     <div>
-      <PageHeader title="Media Library" description="Upload audio and video ads, jingles and tracks for the station." />
-      <UploadCard />
+      <PageHeader title={view.title} description={view.description} />
+      <StorageWarnings onMissingClick={() => setOnlyMissing(true)} />
+      {kind === "webpage" ? <WebPageCard /> : (
+        <UploadCard key={kind} accept={kind === "all" ? acceptFor(user) : view.accept!} pick={kind === "all" ? pickFor(user) : view.pick} />
+      )}
+      {onlyMissing && (
+        <p className="-mt-3 mb-4 text-sm">
+          Showing only missing files. <button type="button" className="text-primary font-medium hover:underline" onClick={() => setOnlyMissing(false)}>Show everything</button>
+        </p>
+      )}
+      {kind === "all" && can(user, "signage") && (
+        <p className="-mt-3 mb-6 text-sm text-muted-foreground">
+          To show a web page on screens, use <Link href="/media/web-pages" className="text-primary font-medium hover:underline">Web Pages</Link>.
+        </p>
+      )}
       {isError ? (
         <LoadError what="the media library" error={error} onRetry={() => refetch()} />
       ) : !isLoading && media.length === 0 ? (
-        <EmptyState icon={Library} title="No media yet" description="Upload your first audio or video file above." />
+        <EmptyState icon={kind === "all" ? Library : KIND_ICONS[kind]} title={`No ${kind === "all" ? "media" : view.title.toLowerCase()} yet`} description={view.empty} />
       ) : (
         <Card>
           <ul className="divide-y divide-border">
