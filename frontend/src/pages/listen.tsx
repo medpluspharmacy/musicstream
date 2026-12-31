@@ -7,6 +7,7 @@ import { formatDuration } from "@/lib/format";
 import { resolveApiUrl } from "@/lib/utils";
 import { Button, Card, PageHeader } from "@/components/shared";
 import { Slider } from "@/components/ui/slider";
+import { SoundIndicator, TestSoundButton } from "@/components/sound-indicator";
 
 // Re-seek when the local player is this far from the station's position.
 const DRIFT_SECONDS = 3;
@@ -146,8 +147,13 @@ export default function Listen() {
     e.play().then(() => setBlocked(false)).catch(() => { if (i === activeRef.current) setBlocked(true); });
   };
 
-  /** Loads an item into a deck. With `at`, seeks there and plays; without, waits paused at the start. */
-  function load(i: number, item: { itemId: number; kind: MediaKind; streamUrl: string }, at: (() => number) | null, gain = 1) {
+  /**
+   * Loads an item into a deck. With `at` (seconds into the item), seeks there
+   * and plays; without, waits paused at its start. Items can be trimmed, so
+   * the item starts `startSeconds` into the file.
+   */
+  function load(i: number, item: { itemId: number; kind: MediaKind; streamUrl: string; startSeconds?: number }, at: (() => number) | null, gain = 1) {
+    const start = item.startSeconds ?? 0;
     const e = el(i);
     if (!e) return;
     stopFade(i);
@@ -157,8 +163,10 @@ export default function Listen() {
     e.onloadedmetadata = () => {
       decksRef.current[i].ready = true;
       if (at) {
-        e.currentTime = Math.min(at(), Math.max(e.duration - 0.25, 0));
+        e.currentTime = Math.min(start + at(), Math.max(e.duration - 0.25, 0));
         play(i);
+      } else if (start > 0) {
+        e.currentTime = start;
       }
     };
   }
@@ -179,7 +187,7 @@ export default function Listen() {
       const e = el(to)!;
       spare.gain = crossfade ? 0 : 1;
       applyVolume(to);
-      e.currentTime = late();
+      e.currentTime = (item.startSeconds ?? 0) + late();
       play(to);
     } else {
       load(to, item, late, crossfade ? 0 : 1);
@@ -225,6 +233,8 @@ export default function Listen() {
     if (!current) return;
 
     const expected = () => current.offsetSeconds + (Date.now() - dataUpdatedAt) / 1000;
+    // Where that is in the file: a trimmed item starts partway in.
+    const fileAt = () => (current.startSeconds ?? 0) + expected();
     // Gain for joining partway through a crossfade.
     const joinGain = () => (CAN_FADE && current.fadeInSeconds > 0 ? Math.min(1, expected() / current.fadeInSeconds) : 1);
 
@@ -235,8 +245,8 @@ export default function Listen() {
     } else if (decksRef.current[a].key === current.itemId) {
       // Same item: the station may have looped back to it, or we drifted.
       const e = el(a)!;
-      if (decksRef.current[a].ready && (e.ended || Math.abs(e.currentTime - expected()) > DRIFT_SECONDS)) {
-        e.currentTime = Math.min(expected(), Math.max(e.duration - 0.25, 0));
+      if (decksRef.current[a].ready && (e.ended || Math.abs(e.currentTime - fileAt()) > DRIFT_SECONDS)) {
+        e.currentTime = Math.min(fileAt(), Math.max(e.duration - 0.25, 0));
       }
       if (e.paused) play(a);
     } else if (decksRef.current[spare].key === current.itemId && decksRef.current[spare].ready) {
@@ -244,7 +254,7 @@ export default function Listen() {
       const e = el(spare)!;
       decksRef.current[spare].gain = joinGain();
       applyVolume(spare);
-      e.currentTime = Math.min(expected(), Math.max(e.duration - 0.25, 0));
+      e.currentTime = Math.min(fileAt(), Math.max(e.duration - 0.25, 0));
       play(spare);
       if (decksRef.current[spare].gain < 1) fade(spare, 1, current.fadeInSeconds - expected());
       makeActive(spare);
@@ -275,23 +285,35 @@ export default function Listen() {
         const i = activeRef.current;
         const e = el(i);
         if (!e || decksRef.current[i].key !== current.itemId || !decksRef.current[i].ready) return;
-        e.currentTime = Math.max(0, (Date.now() - startsAt) / 1000);
+        e.currentTime = (current.startSeconds ?? 0) + Math.max(0, (Date.now() - startsAt) / 1000);
         if (e.paused) play(i);
       }, Math.max(0, startsAt - Date.now())));
       return;
     }
 
-    // Load the next item early and start it on time. Without this, the next item
-    // loads after the current one ends, leaving a short gap.
+    // Nothing follows (the queue stops the station here): stop on time, even if
+    // the item is trimmed to end before the file does.
+    if (!next) {
+      timersRef.current.push(window.setTimeout(() => {
+        const i = activeRef.current;
+        if (decksRef.current[i].key === current.itemId) el(i)?.pause();
+        refetch();
+      }, Math.max(0, startsAt - Date.now())));
+      return;
+    }
+
+    // With gapless or crossfade, load the next item early so it starts without a gap.
     const early = data!.gapless || current.fadeOutSeconds > 0;
-    if (!early || !next) return;
-    const prepare = () => {
-      const s = 1 - activeRef.current;
-      if (decksRef.current[s].key !== next.itemId) load(s, next, null);
-    };
-    const prepareIn = startsAt - PRELOAD_LEAD_MS - Date.now();
-    if (prepareIn <= 0) prepare();
-    else timersRef.current.push(window.setTimeout(prepare, prepareIn));
+    if (early) {
+      const prepare = () => {
+        const s = 1 - activeRef.current;
+        if (decksRef.current[s].key !== next.itemId) load(s, next, null);
+      };
+      const prepareIn = startsAt - PRELOAD_LEAD_MS - Date.now();
+      if (prepareIn <= 0) prepare();
+      else timersRef.current.push(window.setTimeout(prepare, prepareIn));
+    }
+    // Start the next item on time either way, so a trimmed item stops where it should.
     timersRef.current.push(window.setTimeout(() => {
       if (decksRef.current[activeRef.current].key === current.itemId) handOff(next, current.fadeOutSeconds, startsAt);
     }, Math.max(0, startsAt - Date.now())));
@@ -370,7 +392,8 @@ export default function Listen() {
             preload="auto"
             onEnded={() => onEnded(i)}
             onError={() => onError(i)}
-            onTimeUpdate={e => { if (i === active) setPosition(e.currentTarget.currentTime); }}
+            // Time into the item; a trimmed item starts partway into the file.
+            onTimeUpdate={e => { if (i === active) setPosition(Math.max(0, e.currentTarget.currentTime - (current?.startSeconds ?? 0))); }}
             className={i === active && isVideo && tunedIn ? "w-full aspect-video bg-black" : "hidden"}
           />
         ))}
@@ -404,6 +427,7 @@ export default function Listen() {
             <Button size="lg" className="mt-6" onClick={() => setTunedIn(true)}>
               <Radio className="w-5 h-5 mr-2" /> Tune in
             </Button>
+            <div className="mt-4"><TestSoundButton volume={muted ? 0 : volume} /></div>
           </div>
         ) : (
           <div className="p-6">
@@ -471,6 +495,11 @@ export default function Listen() {
                 aria-label="Volume"
                 onValueChange={([v]) => { setVolume(v / 100); setMuted(false); }}
               />
+            </div>
+
+            <div className="mt-5 pt-4 border-t border-border flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <SoundIndicator getEl={() => el(activeRef.current)} active={tunedIn} muted={muted || volume === 0} blocked={blocked} />
+              <TestSoundButton volume={muted ? 0 : volume} />
             </div>
 
             {blocked && (

@@ -72,8 +72,10 @@ export interface LoopStatus {
   mode: LoopMode;
   /** With "one": the item that repeats. */
   repeating: { itemId: number; title: string; playlistName: string } | null;
-  /** With "off" while live: when the run ends and the station goes off air. */
+  /** While a run that plays once is live: when it ends and the station goes off air. */
   playOnceEndsAt: string | null;
+  /** Today's queue stops the station after this item (its "After it plays" setting). */
+  stopsAfter: { title: string } | null;
 }
 
 /** How the playlist plays, for every listener. */
@@ -102,10 +104,28 @@ export interface MediaFile {
   inAdPlaylist: boolean;
   /** The file couldn't be found in storage; the station and screens skip it until it's replaced. */
   missing: boolean;
+  /** Station play settings (audio and video): the part of the file that plays… */
+  trimStartSeconds: number;
+  /** …null plays to the end. */
+  trimEndSeconds: number | null;
+  /** Seconds it plays on the station after trimming. */
+  playSeconds: number;
+  /** After it plays: continue, repeat it `repeatCount` times, or stop the station. */
+  afterPlay: AfterPlay;
+  repeatCount: number;
   /** Web pages only. */
   url: string | null;
   /** null for web pages, which have no file. */
   streamUrl: string | null;
+}
+
+export type AfterPlay = "next" | "repeat" | "stop";
+export interface MediaPlaySettings {
+  trimStartSeconds: number;
+  trimEndSeconds: number | null;
+  afterPlay: AfterPlay;
+  /** 2–20 with "repeat". */
+  repeatCount?: number;
 }
 
 export interface PlaylistItem {
@@ -146,6 +166,8 @@ export interface NowPlaying {
     fadeOutSeconds: number;
     /** When the next item starts, from `offsetSeconds`. */
     nextStartsInSeconds: number;
+    /** Where the item starts in the file (it may be trimmed). */
+    startSeconds: number;
     playlistName: string;
   } | null;
   /** The item after `current`, so players can load it early. */
@@ -156,6 +178,7 @@ export interface NowPlaying {
     kind: MediaKind;
     mimeType: string;
     durationSeconds: number;
+    startSeconds: number;
     streamUrl: string;
   } | null;
   gapless: boolean;
@@ -266,6 +289,8 @@ export const removeAdmin = (id: number) => customFetch<User>(`/api/admin/team/${
 
 // --- media library
 export const listMedia = () => customFetch<MediaFile[]>("/api/admin/media");
+export const setMediaPlaySettings = (id: number, body: MediaPlaySettings) =>
+  customFetch<MediaPlaySettings & { id: number; playSeconds: number; repeatCount: number }>(`/api/admin/media/${id}/play-settings`, json("PUT", body));
 export const renameMedia = (id: number, title: string) => customFetch<MediaFile>(`/api/admin/media/${id}`, json("PATCH", { title }));
 export const updateWebPage = (id: number, body: { title?: string; url?: string }) => customFetch<MediaFile>(`/api/admin/media/${id}`, json("PATCH", body));
 export interface MediaHealth {

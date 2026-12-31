@@ -18,6 +18,9 @@ export function loopSummary(s: StationStatus) {
   const { loop } = s;
   if (s.source === "azuracast") return "AzuraCast decides what plays next.";
   if (loop.mode === "one") return loop.repeating ? `Repeating “${loop.repeating.title}” until you change this.` : "Repeats one song.";
+  if (loop.mode === "all" && loop.stopsAfter) {
+    return `Plays today's queue up to “${loop.stopsAfter.title}”, then goes off air${loop.playOnceEndsAt ? ` at ${time(loop.playOnceEndsAt)}` : ""} (that song is set to stop the station).`;
+  }
   if (loop.mode === "off") {
     return loop.playOnceEndsAt
       ? `Plays to the end of today's queue, then goes off air at ${time(loop.playOnceEndsAt)}.`
@@ -53,6 +56,11 @@ function explain(s: StationStatus): string[] {
       `Continuous play: songs play one after another without stopping; when one ends, ${join}.`,
       "If it runs past midnight it still finishes today's queue. Press Go live to play it again.",
     );
+  } else if (s.loop.stopsAfter) {
+    lines.push(
+      `Repeat all, but “${s.loop.stopsAfter.title}” is set to stop the station: the queue plays up to it${s.loop.playOnceEndsAt ? ` (around ${time(s.loop.playOnceEndsAt)})` : ""}, then the station goes off air. Change that in Media → Play settings.`,
+      `Continuous play: songs play one after another without stopping; when one ends, ${join}.`,
+    );
   } else {
     lines.push(
       "Repeat all: the queue plays from top to bottom, then starts again. It never stops by itself.",
@@ -61,6 +69,7 @@ function explain(s: StationStatus): string[] {
     );
   }
   lines.push(
+    "Songs set to repeat in Media → Play settings play that many times in a row; trimmed songs play only their chosen part.",
     "Everyone hears the same song at the same moment, like a radio. Someone who tunes in late joins mid-song.",
     "Editing playlists or changing these settings doesn't interrupt the song that's playing.",
   );

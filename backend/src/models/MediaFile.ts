@@ -11,6 +11,16 @@ export const SCREEN_KINDS: MediaKind[] = ["image", "video", "document", "webpage
  * Which kinds an admin may see and manage in the media library: music admins
  * (station) get audio and video, screen admins (signage) get what screens show.
  */
+/** What happens after an item plays on the station: continue, repeat it, or stop the station. */
+export type AfterPlay = "next" | "repeat" | "stop";
+export const AFTER_PLAY: AfterPlay[] = ["next", "repeat", "stop"];
+export const MAX_REPEAT = 20;
+
+/** Seconds of the file that play on the station, after trimming. */
+export function playSeconds(m: { durationSeconds: number; trimStartSeconds: number; trimEndSeconds: number | null }) {
+  return Math.max(0.5, (m.trimEndSeconds ?? m.durationSeconds) - m.trimStartSeconds);
+}
+
 export function kindsFor(permissions: string[]): MediaKind[] {
   const kinds = new Set<MediaKind>();
   if (permissions.includes("station")) AUDIO_KINDS.forEach(k => kinds.add(k));
@@ -40,6 +50,13 @@ class MediaFile extends Model {
   declare originalName: string | null;
   /** When the file was found missing from storage; null while it's there. */
   declare missingAt: Date | null;
+  /** Where the station starts playing it, in seconds into the file. */
+  declare trimStartSeconds: number;
+  /** Where the station stops playing it; null plays to the end. */
+  declare trimEndSeconds: number | null;
+  declare afterPlay: AfterPlay;
+  /** With afterPlay "repeat": how many times it plays in a row. */
+  declare repeatCount: number;
   declare uploadedById: number | null;
   declare createdAt: Date;
 }
@@ -63,6 +80,10 @@ MediaFile.init(
     storageBackendId: { type: DataTypes.INTEGER, field: "storage_backend_id" },
     originalName: { type: DataTypes.TEXT, field: "original_name" },
     missingAt: { type: DataTypes.DATE, field: "missing_at" },
+    trimStartSeconds: { type: DataTypes.DOUBLE, allowNull: false, defaultValue: 0, field: "trim_start_seconds" },
+    trimEndSeconds: { type: DataTypes.DOUBLE, field: "trim_end_seconds" },
+    afterPlay: { type: DataTypes.STRING(8), allowNull: false, defaultValue: "next", field: "after_play" },
+    repeatCount: { type: DataTypes.SMALLINT, allowNull: false, defaultValue: 1, field: "repeat_count" },
     uploadedById: { type: DataTypes.INTEGER, field: "uploaded_by_id" },
     createdAt: { type: DataTypes.DATE, allowNull: false, defaultValue: DataTypes.NOW, field: "created_at" },
   },
