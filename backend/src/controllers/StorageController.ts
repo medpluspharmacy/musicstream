@@ -194,8 +194,10 @@ export default class StorageController {
   static async save(input: Record<string, unknown>) {
     const provider = findProvider(input.provider);
     const { location, endpoint } = resolveEndpoint(provider, input.location, input.endpoint);
-    // The server's own disk has no address to check.
-    if (endpoint) await assertPublicHost(new URL(endpoint).hostname, "storage");
+    // Only a typed-in address can point anywhere. Presets are the provider's own
+    // domain with a checked region, and on DigitalOcean App Platform Spaces
+    // resolves to DigitalOcean's internal network, which the check would refuse.
+    if (provider.id === "custom") await assertPublicHost(new URL(endpoint).hostname, "storage");
     const s3 = provider.driver === "s3";
     const bucket = s3 ? normalizeBucket(input.bucket) : "";
     const prefix = s3 ? normalizePrefix(input.prefix) : "";
