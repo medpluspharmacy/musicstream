@@ -12,6 +12,37 @@ function plural(n: number) {
   return n === 1 ? "1 file stays" : `${n} files stay`;
 }
 
+/**
+ * Reads the region (or account) and bucket out of an address pasted from the
+ * provider's console, e.g. https://my-bucket.nyc3.digitaloceanspaces.com.
+ * Returns null when it isn't one of that provider's addresses. The server
+ * still builds the address from the region, so this can't redirect the keys.
+ */
+function readStorageUrl(template: string, raw: string): { location: string; bucket: string } | null {
+  const text = raw.trim();
+  if (!text) return null;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`);
+  } catch {
+    return null;
+  }
+  // Spaces' CDN address points at the same bucket.
+  const host = url.hostname.toLowerCase().replace(/\.cdn\.digitaloceanspaces\.com$/, ".digitaloceanspaces.com").split(".");
+  const want = new URL(template.replace("{location}", "location-here")).hostname.split(".");
+  const at = want.indexOf("location-here");
+  if (at < 0) return null;
+  const before = want.slice(0, at);
+  const after = want.slice(at + 1);
+  const end = host.length - after.length;
+  const start = end - 1 - before.length;
+  if (start < 0 || host.slice(end).join(".") !== after.join(".") || host.slice(start, end - 1).join(".") !== before.join(".")) return null;
+  const location = host[end - 1];
+  if (!/^[a-z0-9-]{2,40}$/.test(location)) return null;
+  const bucket = host.slice(0, start).join(".") || decodeURIComponent(url.pathname.split("/")[1] ?? "");
+  return { location, bucket };
+}
+
 function StorageForm({ settings }: { settings: StorageSettings }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -25,16 +56,29 @@ function StorageForm({ settings }: { settings: StorageSettings }) {
   const [secretAccessKey, setSecretAccessKey] = useState("");
   const [forcePathStyle, setForcePathStyle] = useState(saved ? settings.forcePathStyle : true);
   const [error, setError] = useState<string | null>(null);
+  // What's being typed or pasted into the storage URL; null shows the address built from the region.
+  const [urlText, setUrlText] = useState<string | null>(null);
 
   const provider = settings.providers.find(p => p.id === providerId) ?? settings.providers[0];
   const isCustom = provider.id === "custom";
   const isBucket = provider.driver === "s3";
   const address = provider.endpointTemplate?.replace("{location}", location.trim() || `{${provider.locationLabel?.toLowerCase()}}`);
+  const urlFromRegion = !!provider.endpointTemplate && !!provider.locationLabel;
+  const urlUnreadable = urlText !== null && urlText.trim() !== "" && !readStorageUrl(provider.endpointTemplate ?? "", urlText);
 
   function onProviderChange(id: string) {
     setProviderId(id);
     setLocation("");
+    setUrlText(null);
     setError(null);
+  }
+
+  function onUrlChange(value: string) {
+    setUrlText(value);
+    const read = provider.endpointTemplate ? readStorageUrl(provider.endpointTemplate, value) : null;
+    if (!read) return;
+    setLocation(read.location);
+    if (read.bucket) setBucket(read.bucket);
   }
 
   function done(res: StorageSettings, title: string) {
@@ -93,7 +137,7 @@ function StorageForm({ settings }: { settings: StorageSettings }) {
                 <Input
                   list="storage-locations"
                   value={location}
-                  onChange={e => setLocation(e.target.value)}
+                  onChange={e => { setLocation(e.target.value); setUrlText(null); }}
                   required={!isCustom}
                   autoComplete="off"
                 />
@@ -109,11 +153,31 @@ function StorageForm({ settings }: { settings: StorageSettings }) {
           </div>
 
           <div>
-            <Label>Storage URL</Label>
+            <Label htmlFor="storage-url">Storage URL</Label>
             {isCustom ? (
-              <Input type="url" placeholder="https://storage.example.com" value={endpoint} onChange={e => setEndpoint(e.target.value)} required />
+              <Input id="storage-url" type="url" placeholder="https://storage.example.com" value={endpoint} onChange={e => setEndpoint(e.target.value)} required />
+            ) : urlFromRegion ? (
+              <>
+                <Input
+                  id="storage-url"
+                  value={urlText ?? (location.trim() ? address ?? "" : "")}
+                  placeholder={address}
+                  onChange={e => onUrlChange(e.target.value)}
+                  // Once read, show the address the server will use.
+                  onBlur={() => { if (!urlUnreadable) setUrlText(null); }}
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={urlUnreadable}
+                  aria-describedby="storage-url-help"
+                />
+                <p id="storage-url-help" className={`mt-1.5 text-xs ${urlUnreadable ? "text-destructive" : "text-muted-foreground"}`}>
+                  {urlUnreadable
+                    ? `That isn't a ${provider.name} address. It should look like ${provider.endpointTemplate?.replace("{location}", provider.locations[0] ?? provider.locationLabel!.toLowerCase().replace(/ /g, "-"))}.`
+                    : `Paste the URL from ${provider.name} (with or without the bucket), or choose the ${provider.locationLabel!.toLowerCase()}. The ${provider.locationLabel!.toLowerCase()}${provider.id === "cloudflare-r2" ? "" : " and bucket"} are filled in for you.`}
+                </p>
+              </>
             ) : (
-              <Input value={address ?? ""} readOnly className="text-muted-foreground" />
+              <Input id="storage-url" value={address ?? ""} readOnly className="text-muted-foreground" />
             )}
           </div>
 
