@@ -1,7 +1,7 @@
 import path from "node:path";
 import fsp from "node:fs/promises";
 import { MediaFile, PlaylistItem, SignagePlaylistItem } from "../models/index.js";
-import { AUDIO_KINDS, kindsFor, type MediaKind } from "../models/MediaFile.js";
+import { AFTER_PLAY, AUDIO_KINDS, MAX_REPEAT, kindsFor, playSeconds, type AfterPlay, type MediaKind } from "../models/MediaFile.js";
 import { HttpError } from "../lib/http-error.js";
 import { logger } from "../lib/logger.js";
 import { isMissingFileError } from "../lib/storage.js";
@@ -94,6 +94,7 @@ export default class MediaController {
       inPlaylist: inPlaylist.has(m.id),
       inAdPlaylist: inAdPlaylist.has(m.id),
       missing: !!m.missingAt,
+      ...MediaController.playSettings(m),
       url: m.url,
       streamUrl: m.storageKey ? mediaStreamUrl(m.id) : null,
     }));
@@ -131,11 +132,14 @@ export default class MediaController {
       assertKind(viewer, next.kind);
       const stored = await store(file, next.ext, next.mimeType);
       const old = { key: media.storageKey, backendId: media.storageBackendId };
+      // A trim that no longer fits the new file is dropped.
+      const trimFits = media.trimStartSeconds < next.durationSeconds - 1 && (media.trimEndSeconds ?? 0) <= next.durationSeconds;
+      const trims = trimFits ? {} : { trimStartSeconds: 0, trimEndSeconds: null };
       // A new length changes the station's timing; re-plan without a jump.
       await StationController.mutate(async () => {
         Object.assign(media, {
           kind: next.kind, mimeType: next.mimeType, durationSeconds: next.durationSeconds, sizeBytes: file.size,
-          originalName: file.originalname, missingAt: null, ...stored,
+          originalName: file.originalname, missingAt: null, ...trims, ...stored,
         });
         await media.save();
       });
@@ -146,6 +150,60 @@ export default class MediaController {
     } finally {
       await fsp.rm(file.path, { force: true });
     }
+  }
+
+  /** How an item plays on the station, as the media list and settings show it. */
+  static playSettings(m: MediaFile) {
+    return {
+      trimStartSeconds: m.trimStartSeconds,
+      trimEndSeconds: m.trimEndSeconds,
+      playSeconds: playSeconds(m),
+      afterPlay: m.afterPlay,
+      repeatCount: m.repeatCount,
+    };
+  }
+
+  /**
+   * Sets how an audio or video item plays on the station: which part of the
+   * file plays, and what happens after it (continue, repeat, or stop the
+   * station). The station re-plans around it without a jump.
+   */
+  static async setPlaySettings(id: number, input: Record<string, unknown>, viewer: Viewer) {
+    const media = await findFor(viewer, id);
+    if (!media) return null;
+    if (!AUDIO_KINDS.includes(media.kind)) throw new HttpError(400, "Only audio and video have play settings. Set how long images and documents show in their ad playlist.");
+    const duration = media.durationSeconds;
+    const tenth = (n: number) => Math.round(n * 10) / 10;
+
+    const rawStart = input.trimStartSeconds ?? 0;
+    if (typeof rawStart !== "number" || !Number.isFinite(rawStart) || rawStart < 0) throw new HttpError(400, "Start must be 0 seconds or later");
+    const start = tenth(rawStart);
+    if (start > duration - 1) throw new HttpError(400, "Start must be at least 1 second before the end of the file");
+
+    const rawEnd = input.trimEndSeconds ?? null;
+    let end: number | null = null;
+    if (rawEnd !== null) {
+      if (typeof rawEnd !== "number" || !Number.isFinite(rawEnd)) throw new HttpError(400, "End must be a time in seconds, or empty to play to the end");
+      end = tenth(rawEnd);
+      if (end > duration + 0.05) throw new HttpError(400, `End can't be after the end of the file (${tenth(duration)} s)`);
+      if (end - start < 1) throw new HttpError(400, "End must be at least 1 second after the start");
+      if (end >= duration - 0.05) end = null; // The end of the file: keep "to the end".
+    }
+
+    const afterPlay = input.afterPlay ?? "next";
+    if (!AFTER_PLAY.includes(afterPlay as AfterPlay)) throw new HttpError(400, "After it plays must be next, repeat or stop");
+    let repeatCount = 1;
+    if (afterPlay === "repeat") {
+      const n = input.repeatCount;
+      if (typeof n !== "number" || !Number.isInteger(n) || n < 2 || n > MAX_REPEAT) throw new HttpError(400, `Repeat it 2 to ${MAX_REPEAT} times`);
+      repeatCount = n;
+    }
+
+    await StationController.mutate(async () => {
+      Object.assign(media, { trimStartSeconds: start, trimEndSeconds: end, afterPlay, repeatCount });
+      await media.save();
+    });
+    return { id: media.id, ...MediaController.playSettings(media) };
   }
 
   /** A web page to show on screens. It has an address instead of a file. */

@@ -1,6 +1,6 @@
 import { ChangeEvent, FormEvent, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Library, Music, Video, Trash2, Pencil, ListPlus, Play, X, Image as ImageIcon, FileText, Globe, ExternalLink, Upload, FileWarning } from "lucide-react";
+import { Library, Music, Video, Trash2, Pencil, ListPlus, Play, X, Image as ImageIcon, FileText, Globe, ExternalLink, Upload, FileWarning, SlidersHorizontal } from "lucide-react";
 import {
   listMedia, uploadMedia, renameMedia, updateWebPage, addWebPage, deleteMedia, addToPlaylistById, listPlaylists,
   listAdPlaylists, addAdPlaylistItem, replaceMediaFile, getMediaHealth, errorMessage, type MediaFile, type MediaKind, type User,
@@ -15,6 +15,7 @@ import { resolveApiUrl } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { Button, Card, EmptyState, Input, Label, LoadError, PageHeader } from "@/components/shared";
 import { Progress } from "@/components/ui/progress";
+import { MediaPlaySettings, playSummary } from "@/components/media-play-settings";
 
 /** Reads duration in the browser; also proves the file is playable before it's uploaded. */
 function readDuration(file: File): Promise<number> {
@@ -258,6 +259,7 @@ function MediaRow({ m }: { m: MediaFile }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const [previewing, setPreviewing] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["media"] });
     qc.invalidateQueries({ queryKey: ["playlist"] });
@@ -327,11 +329,17 @@ function MediaRow({ m }: { m: MediaFile }) {
             {m.inAdPlaylist && <span className="ml-2 text-primary font-medium">On screens</span>}
             {m.missing && <span className="ml-2 text-destructive font-semibold inline-flex items-center gap-1"><FileWarning className="w-3.5 h-3.5" />Missing file</span>}
           </p>
+          {music && playSummary(m) && <p className="text-xs text-primary truncate" data-play-summary>{playSummary(m)}</p>}
         </div>
         <div className="flex items-center gap-1 shrink-0">
           {canPreview && (
             <Button variant="ghost" size="sm" aria-label={previewing ? "Close preview" : "Preview"} onClick={() => setPreviewing(p => !p)}>
               {previewing ? <X className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+            </Button>
+          )}
+          {music && (
+            <Button variant="ghost" size="sm" aria-label={`Play settings for ${m.title}`} title="Play settings" onClick={() => setSettingsOpen(true)}>
+              <SlidersHorizontal className="w-4 h-4" />
             </Button>
           )}
           {openHref && (
@@ -400,6 +408,7 @@ function MediaRow({ m }: { m: MediaFile }) {
           </Button>
         </div>
       </div>
+      {music && <MediaPlaySettings m={m} open={settingsOpen} onOpenChange={setSettingsOpen} />}
       {replacing !== null && (
         <div className="mt-3 flex items-center gap-3">
           <Progress value={replacing * 100} className="flex-1" />

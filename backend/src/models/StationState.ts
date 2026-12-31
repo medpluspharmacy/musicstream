@@ -2,6 +2,9 @@ import { DataTypes, Model } from "sequelize";
 import sequelize from "../db/sequelize.js";
 
 export type StationSource = "playlist" | "azuracast";
+/** all: the queue repeats; one: one item repeats; off: the queue plays once, then off air. */
+export type LoopMode = "all" | "one" | "off";
+export const LOOP_MODES: LoopMode[] = ["all", "one", "off"];
 
 class StationState extends Model {
   declare id: number;
@@ -16,6 +19,9 @@ class StationState extends Model {
   declare timezone: string;
   /** The station-local date (YYYY-MM-DD) whose programme started at started_at. */
   declare anchorDay: string | null;
+  declare loopMode: LoopMode;
+  /** The playlist item "one" repeats; null repeats the first item of the day. */
+  declare repeatItemId: number | null;
   declare updatedAt: Date;
 }
 
@@ -32,6 +38,8 @@ StationState.init(
     gapless: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: true },
     timezone: { type: DataTypes.STRING(64), allowNull: false, defaultValue: "Africa/Lagos" },
     anchorDay: { type: DataTypes.STRING(10), field: "anchor_day" },
+    loopMode: { type: DataTypes.STRING(8), allowNull: false, defaultValue: "all", field: "loop_mode" },
+    repeatItemId: { type: DataTypes.INTEGER, field: "repeat_item_id" },
     updatedAt: { type: DataTypes.DATE, allowNull: false, defaultValue: DataTypes.NOW, field: "updated_at" },
   },
   { sequelize, tableName: "station_state", timestamps: false }

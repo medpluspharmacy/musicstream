@@ -11,6 +11,7 @@ import { Slider } from "@/components/ui/slider";
 import { ScheduleCard } from "@/components/schedule-editor";
 import { PlaylistsCard } from "@/components/playlist-editor";
 import { Switch } from "@/components/ui/switch";
+import { LoopControl } from "@/components/loop-control";
 
 const CROSSFADE_SAVE_DELAY_MS = 400;
 
@@ -137,7 +138,7 @@ function StationCard() {
                 : onAzuraCast
                   ? "Listeners hear your AzuraCast station while the station is live."
                   : status?.today.playlists.length
-                    ? `Today: ${status.today.playlists.map(p => p.name).join(" → ")}, on a loop.`
+                    ? `Today: ${status.today.playlists.map(p => p.name).join(" → ")}.`
                     : "Nothing is scheduled for today. Add a playlist to today's queue below."}
             </p>
           </div>
@@ -179,6 +180,7 @@ function StationCard() {
           </p>
         )}
       </div>
+      {status && <div className="mt-4"><LoopControl status={status} /></div>}
     </Card>
   );
 }

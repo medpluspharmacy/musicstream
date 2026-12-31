@@ -9,6 +9,7 @@ import { Card, PageHeader } from "@/components/shared";
 import { StorageWarnings } from "@/components/storage-warnings";
 import { useAppSettings } from "@/hooks/use-app-settings";
 import { PasswordResetsPanel } from "@/components/password-resets";
+import { LoopControl, loopSummary } from "@/components/loop-control";
 
 /** The welcome banner, over the background picture chosen under Settings → Appearance. */
 function WelcomeBanner({ name }: { name: string }) {
@@ -74,9 +75,10 @@ export default function Dashboard() {
                   : station.source === "azuracast"
                     ? `Playing from AzuraCast · ${station.azuracastStation}`
                     : station.today?.playlists.length
-                      ? `Today: ${station.today.playlists.map(p => p.name).join(" → ")} · ${station.itemCount} items · ${formatDuration(station.totalDurationSeconds)} loop`
+                      ? `Today: ${station.today.playlists.map(p => p.name).join(" → ")} · ${station.itemCount} items · ${formatDuration(station.totalDurationSeconds)}`
                       : "Nothing scheduled today"}
               </p>
+              {station && !can(user, "station") && <p className="text-sm text-muted-foreground">{loopSummary(station)}</p>}
             </div>
           </div>
           {can(user, "station") && (
@@ -85,6 +87,9 @@ export default function Dashboard() {
             </Link>
           )}
         </div>
+        {station && can(user, "station") && (
+          <div className="mt-5 pt-5 border-t border-border"><LoopControl status={station} /></div>
+        )}
       </Card>
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">

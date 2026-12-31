@@ -1,5 +1,6 @@
 import { Op } from "sequelize";
 import { MediaFile, Playlist, PlaylistItem, PlaylistSchedule, sequelize } from "../models/index.js";
+import { playSeconds } from "../models/MediaFile.js";
 import { HttpError } from "../lib/http-error.js";
 import { DEFAULT_DAY, isValidTimeZone, zoned } from "../lib/station-clock.js";
 import StationController from "./StationController.js";
@@ -17,7 +18,7 @@ export default class PlaylistController {
   static async list() {
     const [playlists, items, rows] = await Promise.all([
       Playlist.findAll({ order: [["id", "ASC"]] }),
-      PlaylistItem.findAll({ include: [{ model: MediaFile, as: "media", attributes: ["durationSeconds"] }], attributes: ["id", "playlistId"] }),
+      PlaylistItem.findAll({ include: [{ model: MediaFile, as: "media", attributes: ["durationSeconds", "trimStartSeconds", "trimEndSeconds", "afterPlay", "repeatCount"] }], attributes: ["id", "playlistId"] }),
       PlaylistSchedule.findAll({ attributes: ["day", "playlistId"] }),
     ]);
     return playlists.map(p => {
@@ -26,7 +27,10 @@ export default class PlaylistController {
         id: p.id,
         name: p.name,
         itemCount: own.length,
-        totalDurationSeconds: own.reduce((sum, i) => sum + ((i as any).media?.durationSeconds ?? 0), 0),
+        totalDurationSeconds: own.reduce((sum, i) => {
+          const m = (i as any).media as MediaFile | undefined;
+          return m ? sum + playSeconds(m) * (m.afterPlay === "repeat" ? m.repeatCount : 1) : sum;
+        }, 0),
         scheduledDays: [...new Set(rows.filter(r => r.playlistId === p.id).map(r => r.day))].sort(),
       };
     });
