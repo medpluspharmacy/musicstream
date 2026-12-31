@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Clock, Headphones, Music, Radio, Video, Volume2, VolumeX } from "lucide-react";
+import { Clock, Headphones, ListEnd, Music, Radio, Repeat1, Video, Volume2, VolumeX } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { getNowPlaying, type MediaKind, type NowPlaying } from "@/lib";
 import { formatDuration } from "@/lib/format";
@@ -16,6 +16,8 @@ const PRELOAD_LEAD_MS = 30_000;
 const FADE_STEP_MS = 50;
 const HANDOFF_REFETCH_MS = 1_500;
 const HANDOFF_GRACE_MS = 4_000;
+// Re-check the station this long before each item change.
+const RECHECK_LEAD_MS = 1_200;
 
 // iOS and iPadOS ignore volume changes from pages, so crossfades become clean cuts there.
 const CAN_FADE = (() => {
@@ -77,6 +79,8 @@ export default function Listen() {
   const timersRef = useRef<number[]>([]);
   // The last timed handoff, so a poll that lands a moment early doesn't undo it.
   const handoffRef = useRef<{ itemId: number; at: number } | null>(null);
+  // When the last pre-change check was for, so each change is checked once.
+  const recheckRef = useRef(0);
   const volumeRef = useRef({ volume, muted });
   volumeRef.current = { volume, muted };
   const [, setTick] = useState(0);
@@ -251,11 +255,36 @@ export default function Listen() {
       if (joinGain() < 1) fade(a, 1, Math.max(0, current.fadeInSeconds - expected()));
     }
 
+    const startsAt = dataUpdatedAt + current.nextStartsInSeconds * 1000;
+    // Check what's next just before the change, so an admin's loop or playlist
+    // change made during this item is followed instead of the old plan.
+    // Once per change: even if the last poll was already close to it.
+    if (Math.abs(recheckRef.current - startsAt) > 1_500 && startsAt - Date.now() > 300) {
+      timersRef.current.push(window.setTimeout(() => {
+        recheckRef.current = startsAt;
+        refetch();
+      }, Math.max(0, startsAt - RECHECK_LEAD_MS - Date.now())));
+    }
+
+    // The same item again (repeat one, or a one-item playlist): restart it on time.
+    if (next && next.itemId === current.itemId) {
+      // Nothing else to preload; drop a spare unless it's still fading out.
+      const s = 1 - activeRef.current;
+      if (decksRef.current[s].key !== null && decksRef.current[s].fade === null) unload(s);
+      timersRef.current.push(window.setTimeout(() => {
+        const i = activeRef.current;
+        const e = el(i);
+        if (!e || decksRef.current[i].key !== current.itemId || !decksRef.current[i].ready) return;
+        e.currentTime = Math.max(0, (Date.now() - startsAt) / 1000);
+        if (e.paused) play(i);
+      }, Math.max(0, startsAt - Date.now())));
+      return;
+    }
+
     // Load the next item early and start it on time. Without this, the next item
     // loads after the current one ends, leaving a short gap.
     const early = data!.gapless || current.fadeOutSeconds > 0;
-    if (!early || !next || next.itemId === current.itemId) return;
-    const startsAt = dataUpdatedAt + current.nextStartsInSeconds * 1000;
+    if (!early || !next) return;
     const prepare = () => {
       const s = 1 - activeRef.current;
       if (decksRef.current[s].key !== next.itemId) load(s, next, null);
@@ -392,6 +421,12 @@ export default function Listen() {
                 <p className="text-xs font-semibold uppercase tracking-wider text-primary flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" /> Live
                   {stream && <span className="normal-case tracking-normal font-medium text-muted-foreground">· {stream.stationName}</span>}
+                  {!stream && data.loop === "one" && (
+                    <span className="normal-case tracking-normal font-medium text-muted-foreground inline-flex items-center gap-1"><Repeat1 className="w-3.5 h-3.5" /> On repeat</span>
+                  )}
+                  {!stream && data.loop === "off" && (
+                    <span className="normal-case tracking-normal font-medium text-muted-foreground inline-flex items-center gap-1"><ListEnd className="w-3.5 h-3.5" /> Playing once</span>
+                  )}
                   {stream?.liveDj && (
                     <span className="normal-case tracking-normal rounded-full bg-red-500/10 text-red-600 dark:text-red-400 px-2 py-0.5">DJ {stream.liveDj}</span>
                   )}

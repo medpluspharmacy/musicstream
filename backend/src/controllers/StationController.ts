@@ -1,5 +1,5 @@
 import { MediaFile, Playlist, PlaylistItem, PlaylistSchedule, StationState, User, sequelize } from "../models/index.js";
-import type { StationSource } from "../models/StationState.js";
+import type { LoopMode, StationSource } from "../models/StationState.js";
 import { AUDIO_KINDS } from "../models/MediaFile.js";
 import { generateLiveToken, generateMediaToken } from "../middlewares/auth.js";
 import { HttpError } from "../lib/http-error.js";
@@ -37,10 +37,12 @@ function totalDuration(items: { media: MediaFile }[]) {
 /**
  * Seconds that item i overlaps the next one. Capped at half of either item, so
  * a short jingle never fades for longer than it plays. A one-item loop doesn't
- * crossfade into itself.
+ * crossfade into itself, and without `wrap` (played once) the last item doesn't
+ * fade into the first.
  */
-function overlapAfter(items: { media: MediaFile }[], i: number, crossfade: number) {
+function overlapAfter(items: { media: MediaFile }[], i: number, crossfade: number, wrap = true) {
   if (items.length < 2 || crossfade <= 0) return 0;
+  if (!wrap && i === items.length - 1) return 0;
   const a = items[i].media.durationSeconds;
   const b = items[(i + 1) % items.length].media.durationSeconds;
   return Math.max(0, Math.min(crossfade, a / 2, b / 2));
@@ -51,13 +53,13 @@ function overlapAfter(items: { media: MediaFile }[], i: number, crossfade: numbe
  * but the next item starts `overlap` seconds before it ends. Without crossfade
  * this is just the durations end to end.
  */
-export function timeline(items: { media: MediaFile }[], crossfade: number) {
+export function timeline(items: { media: MediaFile }[], crossfade: number, wrap = true) {
   const starts: number[] = [];
   const overlaps: number[] = [];
   let total = 0;
   for (let i = 0; i < items.length; i++) {
     starts.push(total);
-    overlaps.push(overlapAfter(items, i, crossfade));
+    overlaps.push(overlapAfter(items, i, crossfade, wrap));
     total += items[i].media.durationSeconds - overlaps[i];
   }
   return { starts, overlaps, total };
@@ -99,6 +101,31 @@ async function loadProgrammes(): Promise<Programmes> {
   };
 }
 
+/** The weekday (0 = Sunday) of a station-local date key such as "2026-12-31". */
+function weekdayOfKey(key: string) {
+  return new Date(`${key}T12:00:00Z`).getUTCDay();
+}
+
+/**
+ * What each day plays under the loop mode. "one" narrows the day to the
+ * repeated item (or the day's first item if that item is gone); the other
+ * modes play the whole programme.
+ */
+function applyLoop(state: StationState, prog: Programmes): Programmes {
+  if (state.loopMode !== "one") return prog;
+  const id = state.repeatItemId;
+  return (weekday: number) => {
+    if (id !== null) {
+      for (const d of [weekday, DEFAULT_DAY, 0, 1, 2, 3, 4, 5, 6]) {
+        const hit = prog(d).find(s => s.id === id);
+        if (hit) return [hit];
+      }
+    }
+    const day = prog(weekday);
+    return day.length ? [day[0]] : [];
+  };
+}
+
 /**
  * The universal station plays either the playlist schedule or a connected
  * AzuraCast station. Each day plays that day's programme as a loop, anchored
@@ -135,11 +162,18 @@ export default class StationController {
    * into it, how long it fades in and out, and when the next item starts.
    * During a crossfade the incoming item is the current one.
    */
-  static locate(items: { media: MediaFile }[], anchorMs: number, now: number, crossfade = 0) {
-    const { starts, overlaps, total } = timeline(items, crossfade);
+  static locate(items: { media: MediaFile }[], anchorMs: number, now: number, crossfade = 0, wrap = true) {
+    const { starts, overlaps, total } = timeline(items, crossfade, wrap);
     if (items.length === 0 || total <= 0) return null;
-    let pos = ((now - anchorMs) / 1000) % total;
-    if (pos < 0) pos += total;
+    let pos: number;
+    if (wrap) {
+      pos = ((now - anchorMs) / 1000) % total;
+      if (pos < 0) pos += total;
+    } else {
+      // Played once: nothing before the start or after the end.
+      pos = (now - anchorMs) / 1000;
+      if (pos < 0 || pos >= total) return null;
+    }
     let index = items.length - 1;
     for (let i = 0; i < items.length; i++) {
       if (pos < starts[i] + items[i].media.durationSeconds - overlaps[i]) { index = i; break; }
@@ -175,6 +209,13 @@ export default class StationController {
   /** What's playing at `t`: the day's programme, its anchor, and the position in it. */
   static at(state: StationState, prog: Programmes, t: number) {
     if (!state.isLive || !state.startedAt) return null;
+    if (state.loopMode === "off") {
+      // Played once: the anchor day's programme from the anchor, across midnight if need be.
+      const dayKey = state.anchorDay ?? zoned(state.startedAt.getTime(), state.timezone).key;
+      const slots = prog(weekdayOfKey(dayKey));
+      const anchor = state.startedAt.getTime();
+      return { slots, loc: StationController.locate(slots, anchor, t, state.crossfadeSeconds, false), anchor, dayKey, carryOver: false };
+    }
     const day = zoned(t, state.timezone);
     const anchor = StationController.dayAnchor(state, prog, day);
     if (anchor === null) return null;
@@ -198,15 +239,20 @@ export default class StationController {
    * removed, today's programme restarts from the top.
    */
   static async mutate<T>(change: () => Promise<T>): Promise<T> {
-    const [stateBefore, progBefore] = await Promise.all([StationController.state(), loadProgrammes()]);
+    const stateBefore = await StationController.state();
+    const progBefore = applyLoop(stateBefore, await loadProgrammes());
     const now = Date.now();
+    // A play-once run that has ended goes off air first, so a change doesn't restart it.
+    await StationController.settle(stateBefore, progBefore, now);
     const before = StationController.at(stateBefore, progBefore, now);
     const result = await change();
     const state = await StationController.state();
     if (state.isLive && !before?.carryOver) {
-      const prog = await loadProgrammes();
+      const prog = applyLoop(state, await loadProgrammes());
       const today = zoned(now, state.timezone);
-      const slots = prog(today.weekday);
+      // Played once, it carries on with the programme it started, even past midnight.
+      const dayKey = state.loopMode === "off" && before?.loc ? before.dayKey : today.key;
+      const slots = prog(weekdayOfKey(dayKey));
       let startedAt = now;
       if (before?.loc) {
         // The same entry: the n-th time this item appears, in case a playlist is queued twice.
@@ -217,11 +263,25 @@ export default class StationController {
         if (idx >= 0) startedAt = now - (timeline(slots, state.crossfadeSeconds).starts[idx] + before.loc.offset) * 1000;
       }
       state.startedAt = new Date(startedAt);
-      state.anchorDay = today.key;
+      state.anchorDay = dayKey;
       state.updatedAt = new Date();
       await state.save();
     }
     return result;
+  }
+
+  /** Takes the station off air once a play-once run has finished. Returns true if it did. */
+  private static async settle(state: StationState, prog: Programmes, now: number) {
+    if (!state.isLive || state.loopMode !== "off" || state.source !== "playlist") return false;
+    const pos = StationController.at(state, prog, now);
+    if (pos?.loc) return false;
+    state.isLive = false;
+    state.startedAt = null;
+    state.anchorDay = null;
+    state.updatedAt = new Date();
+    await state.save();
+    logger.info("Play-once finished; the station is off air");
+    return true;
   }
 
   private static nowItem(slot: Slot) {
@@ -241,8 +301,9 @@ export default class StationController {
     const state = await StationController.state();
     if (state.source === "azuracast") return StationController.azuracastNowPlaying(state, viewer);
     const now = Date.now();
-    const base = { live: state.isLive, source: state.source, serverTime: new Date(now).toISOString(), stream: null, gapless: state.gapless };
-    const prog = await loadProgrammes();
+    const prog = applyLoop(state, await loadProgrammes());
+    await StationController.settle(state, prog, now);
+    const base = { live: state.isLive, source: state.source, serverTime: new Date(now).toISOString(), stream: null, gapless: state.gapless, loop: state.loopMode };
     const pos = StationController.at(state, prog, now);
     if (!pos?.loc) return { ...base, current: null, next: null, upNext: [] };
 
@@ -373,7 +434,10 @@ export default class StationController {
   /** Today's programme in the station's time zone, for the admin pages. */
   static async status() {
     const [state, prog] = await Promise.all([StationController.state(), loadProgrammes()]);
-    const today = zoned(Date.now(), state.timezone);
+    const now = Date.now();
+    const played = applyLoop(state, prog);
+    await StationController.settle(state, played, now);
+    const today = zoned(now, state.timezone);
     const slots = prog(today.weekday);
     const playlists: { id: number; name: string }[] = [];
     for (const s of slots) if (playlists[playlists.length - 1]?.id !== s.playlistId) playlists.push({ id: s.playlistId, name: s.playlistName });
@@ -387,7 +451,46 @@ export default class StationController {
       today: { date: today.key, weekday: today.weekday, playlists },
       timezone: state.timezone,
       playback: { crossfadeSeconds: state.crossfadeSeconds, gapless: state.gapless },
+      loop: StationController.loopInfo(state, played, now),
     };
+  }
+
+  /** The loop mode, and what it means right now: the repeated item, or when a play-once run ends. */
+  private static loopInfo(state: StationState, played: Programmes, now: number) {
+    const pos = state.source === "playlist" ? StationController.at(state, played, now) : null;
+    const repeating = state.loopMode === "one"
+      ? (pos?.loc ? pos.slots[pos.loc.index] : played(zoned(now, state.timezone).weekday)[0]) ?? null
+      : null;
+    let playOnceEndsAt: string | null = null;
+    if (state.loopMode === "off" && pos?.loc) {
+      playOnceEndsAt = new Date(pos.anchor + timeline(pos.slots, state.crossfadeSeconds, false).total * 1000).toISOString();
+    }
+    return {
+      mode: state.loopMode,
+      repeating: repeating ? { itemId: repeating.id, title: repeating.media.title, playlistName: repeating.playlistName } : null,
+      playOnceEndsAt,
+    };
+  }
+
+  /**
+   * Sets how the day's programme repeats. Whatever is playing carries on at
+   * the same point: "one" repeats the item playing now (or the day's first
+   * item when off air), "off" plays to the end of today's queue, then stops.
+   */
+  static async setLoopMode(mode: LoopMode) {
+    await StationController.mutate(async () => {
+      const state = await StationController.state();
+      let repeatItemId: number | null = null;
+      if (mode === "one") {
+        const pos = StationController.at(state, applyLoop(state, await loadProgrammes()), Date.now());
+        repeatItemId = pos?.loc ? pos.slots[pos.loc.index].id : null;
+      }
+      state.loopMode = mode;
+      state.repeatItemId = repeatItemId;
+      state.updatedAt = new Date();
+      await state.save();
+    });
+    return StationController.status();
   }
 
   /** Changes how the playlist plays. A live station carries on from the same point in the current item. */

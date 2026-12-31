@@ -62,6 +62,18 @@ export interface StationStatus {
   today: { date: string; weekday: number; playlists: { id: number; name: string }[] };
   timezone: string;
   playback: PlaybackSettings;
+  loop: LoopStatus;
+}
+
+/** all: the queue repeats; one: one item repeats; off: the queue plays once, then off air. */
+export type LoopMode = "all" | "one" | "off";
+
+export interface LoopStatus {
+  mode: LoopMode;
+  /** With "one": the item that repeats. */
+  repeating: { itemId: number; title: string; playlistName: string } | null;
+  /** With "off" while live: when the run ends and the station goes off air. */
+  playOnceEndsAt: string | null;
 }
 
 /** How the playlist plays, for every listener. */
@@ -147,6 +159,8 @@ export interface NowPlaying {
     streamUrl: string;
   } | null;
   gapless: boolean;
+  /** How the playlist repeats; absent for AzuraCast. */
+  loop?: LoopMode;
   upNext: { title: string; kind: MediaKind; durationSeconds: number }[];
 }
 
@@ -351,6 +365,8 @@ export const startStation = () => customFetch<StationStatus>("/api/admin/station
 export const stopStation = () => customFetch<StationStatus>("/api/admin/station/stop", json("POST"));
 export const setPlayback = (settings: PlaybackSettings) =>
   customFetch<StationStatus>("/api/admin/station/playback", json("PUT", settings));
+export const setLoopMode = (mode: LoopMode) =>
+  customFetch<StationStatus>("/api/admin/station/loop", json("PUT", { mode }));
 export const setStationSource = (source: StationSource) =>
   customFetch<StationStatus>("/api/admin/station/source", json("PUT", { source }));
 /** `listening` tells the server the player is tuned in, for the admins' Connected list. */
