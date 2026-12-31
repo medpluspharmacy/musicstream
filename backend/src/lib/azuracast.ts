@@ -1,4 +1,5 @@
 import { HttpError } from "./http-error.js";
+import { assertPublicHost } from "./ssrf.js";
 
 /**
  * Minimal AzuraCast client (https://www.azuracast.com/docs/developers/apis/).
@@ -60,6 +61,8 @@ export function isSameHost(url: string, baseUrl: string): boolean {
 
 /** fetch with a timeout and no redirects, so a configured host can't bounce requests elsewhere. */
 export async function fetchFromAzuraCast(url: string, init: { apiKey?: string | null; signal?: AbortSignal; timeoutMs?: number } = {}) {
+  // Checked on every request, so a saved address can't later be pointed at the internal network.
+  await assertPublicHost(new URL(url).hostname, "AzuraCast");
   const ctrl = new AbortController();
   const timer = init.timeoutMs === 0 ? null : setTimeout(() => ctrl.abort(), init.timeoutMs ?? TIMEOUT_MS);
   init.signal?.addEventListener("abort", () => ctrl.abort());

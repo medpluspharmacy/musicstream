@@ -5,35 +5,47 @@ import {
   listAdmins, listListeners, promoteAdmin, updateAdminPermissions, removeAdmin, errorMessage,
   type Permission, type User,
 } from "@/lib";
-import { PERMISSION_LABELS, roleLabel } from "@/lib/roles";
+import { ACCOUNT_TYPES, EXTRA_PERMISSIONS, PERMISSION_LABELS, accountType, roleLabel } from "@/lib/roles";
 import { useToast } from "@/hooks/use-toast";
 import { Button, Card, Label, PageHeader } from "@/components/shared";
 
-const ALL_PERMISSIONS = Object.keys(PERMISSION_LABELS) as Permission[];
-
-function PermissionPicker({ value, onChange, disabled }: { value: Permission[]; onChange: (p: Permission[]) => void; disabled?: boolean }) {
+function PermissionPicker({ value, onChange, disabled, idPrefix }: { value: Permission[]; onChange: (p: Permission[]) => void; disabled?: boolean; idPrefix: string }) {
+  const type = accountType(value);
+  const extras = value.filter(p => EXTRA_PERMISSIONS.includes(p));
+  const card = (on: boolean) => `flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-sm cursor-pointer transition-colors ${
+    on ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"} ${disabled ? "opacity-60 pointer-events-none" : ""}`;
   return (
-    <div className="grid gap-2 sm:grid-cols-3">
-      {ALL_PERMISSIONS.map(p => (
-        <label
-          key={p}
-          className={`flex items-start gap-2.5 rounded-xl border px-3 py-2.5 text-sm cursor-pointer transition-colors ${
-            value.includes(p) ? "border-primary bg-primary/5" : "border-border hover:bg-muted/50"
-          } ${disabled ? "opacity-60 pointer-events-none" : ""}`}
-        >
-          <input
-            type="checkbox"
-            className="mt-0.5 accent-[hsl(var(--primary))]"
-            checked={value.includes(p)}
-            disabled={disabled}
-            onChange={e => onChange(e.target.checked ? [...value, p] : value.filter(x => x !== p))}
-          />
-          <span>
-            <span className="font-medium block">{PERMISSION_LABELS[p].name}</span>
-            <span className="text-xs text-muted-foreground">{PERMISSION_LABELS[p].description}</span>
-          </span>
-        </label>
-      ))}
+    <div className="space-y-3">
+      <fieldset>
+        <legend className="text-sm font-semibold mb-1.5">Account type</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {ACCOUNT_TYPES.map(t => (
+            <label key={t.id} className={card(type === t.id)}>
+              <input type="radio" name={`${idPrefix}-type`} className="mt-0.5 accent-[hsl(var(--primary))]" checked={type === t.id} disabled={disabled}
+                onChange={() => onChange([...t.grants, ...extras])} />
+              <span>
+                <span className="font-medium block">{t.name}</span>
+                <span className="text-xs text-muted-foreground">{t.description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend className="text-sm font-semibold mb-1.5">Also manages</legend>
+        <div className="grid gap-2 sm:grid-cols-2">
+          {EXTRA_PERMISSIONS.map(p => (
+            <label key={p} className={card(value.includes(p))}>
+              <input type="checkbox" className="mt-0.5 accent-[hsl(var(--primary))]" checked={value.includes(p)} disabled={disabled}
+                onChange={e => onChange(e.target.checked ? [...value, p] : value.filter(x => x !== p))} />
+              <span>
+                <span className="font-medium block">{PERMISSION_LABELS[p].name}</span>
+                <span className="text-xs text-muted-foreground">{PERMISSION_LABELS[p].description}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+      </fieldset>
     </div>
   );
 }
@@ -61,7 +73,10 @@ function AdminRow({ admin }: { admin: User }) {
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="font-medium truncate">{admin.name}</p>
-          <p className="text-xs text-muted-foreground truncate">{admin.email} · {roleLabel(admin)}</p>
+          <p className="text-xs text-muted-foreground truncate">
+            {admin.email} · {roleLabel(admin)}
+            {!isOwner && <> · {ACCOUNT_TYPES.find(t => t.id === accountType(admin.permissions))!.name}</>}
+          </p>
         </div>
         {!isOwner && (
           <Button
@@ -78,7 +93,7 @@ function AdminRow({ admin }: { admin: User }) {
         <p className="text-sm text-muted-foreground">Full access to everything, including the admin team.</p>
       ) : (
         <>
-          <PermissionPicker value={perms} onChange={setPerms} disabled={save.isPending} />
+          <PermissionPicker idPrefix={`admin-${admin.id}`} value={perms} onChange={setPerms} disabled={save.isPending} />
           {changed && (
             <div className="flex gap-2">
               <Button size="sm" onClick={() => save.mutate()} isLoading={save.isPending} disabled={perms.length === 0}>Save access</Button>
@@ -136,8 +151,7 @@ function PromoteCard() {
           </select>
         </div>
         <div>
-          <Label>What they can manage</Label>
-          <PermissionPicker value={perms} onChange={setPerms} />
+          <PermissionPicker idPrefix="new-admin" value={perms} onChange={setPerms} />
         </div>
         {error && <p className="text-sm text-destructive">{error}</p>}
         <Button type="submit" isLoading={promote.isPending} disabled={!userId || perms.length === 0}>Make admin</Button>

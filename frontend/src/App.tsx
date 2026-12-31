@@ -24,6 +24,10 @@ import Appearance from "@/pages/appearance";
 import { ThemeProvider } from "@/hooks/use-theme";
 import Listen from "@/pages/listen";
 import Blocklist from "@/pages/blocklist";
+import SignagePlaylists from "@/pages/signage-playlists";
+import SignageSchedules from "@/pages/signage-schedules";
+import SignageScreens from "@/pages/signage-screens";
+import ScreenPlayer from "@/pages/screen-player";
 
 const queryClient = new QueryClient({
   queryCache: new QueryCache({ onError: handleUnauthorized }),
@@ -43,13 +47,27 @@ function ProtectedRoute({ component: Component, access }: { component: React.Com
   return <Component />;
 }
 
+const MediaImages = () => <Media kind="image" />;
+const MediaVideos = () => <Media kind="video" />;
+const MediaAudio = () => <Media kind="audio" />;
+const MediaDocuments = () => <Media kind="document" />;
+const MediaWebPages = () => <Media kind="webpage" />;
+
 const PAGES: [string, React.ComponentType, Access][] = [
   ["/listen", Listen, "everyone"],
   ["/dashboard", Dashboard, "admin"],
-  ["/media", Media, "station"],
+  ["/media", Media, "media"],
+  ["/media/images", MediaImages, "signage"],
+  ["/media/videos", MediaVideos, "media"],
+  ["/media/audio", MediaAudio, "station"],
+  ["/media/documents", MediaDocuments, "signage"],
+  ["/media/web-pages", MediaWebPages, "signage"],
   ["/playlist", Playlist, "station"],
   ["/listeners", Listeners, "listeners"],
   ["/blocklist", Blocklist, "listeners"],
+  ["/signage/playlists", SignagePlaylists, "signage"],
+  ["/signage/schedules", SignageSchedules, "signage"],
+  ["/signage/screens", SignageScreens, "signage"],
   ["/team", Team, "super_admin"],
   ["/integrations", Integrations, "integrations"],
   ["/settings/storage", Settings, "super_admin"],
@@ -69,6 +87,8 @@ function Router() {
       <Route path="/login" component={Login} />
       <Route path="/register" component={Register} />
       <Route path="/forgot-password" component={ForgotPassword} />
+      {/* The signage player for TVs: no sign-in, no app layout. */}
+      <Route path="/screen" component={ScreenPlayer} />
       
       {/* Protected Routes wrapped in Layout */}
       {PAGES.map(([path, component, access]) => (

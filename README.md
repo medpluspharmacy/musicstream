@@ -5,12 +5,13 @@ A private, company-wide radio station. Admins upload audio and video (ads, jingl
 ## Features
 
 **Admin** (roles `admin`, `super_admin`)
-- **Media Library**: upload up to 5 audio/video files at a time with progress, preview, rename, delete
-- **Playlists**: build several playlists, and a weekly schedule of which ones play each day (a queue per day, with a default); go live / stop the station
+- **Media**: one library shown whole or by type (Images, Videos, Audio, Documents, Web Pages). Upload up to 5 files at a time with progress, preview, rename, delete; add web pages by address
+- **Playlists** (music): build several playlists, and a weekly schedule of which ones play each day (a queue per day, with a default); go live / stop the station
 - **Listeners**: approve or decline new sign-ups; approve password resets; see who's connected and listening now; sign people out; see 2FA status; deactivate/reactivate; reset 2FA
 - **Admin team** (super admin only): promote approved listeners to sub-admins and choose what each one manages
 - **Integrations**: uploaded media, and AzuraCast radio stations (see below); Spotify is planned
 - **Settings** (super admin only): choose where uploads are stored (see below)
+- **Screens**: show adverts on TVs and displays: ad playlists, schedules, and paired screens (see below)
 - **Dashboard**: station status and listener/media counts
 - **Appearance** (everyone): light, dark, or match the device; saved per browser. The super admin also sets the company name, logo and background pictures here
 
@@ -42,10 +43,36 @@ No email is sent, so resetting a password needs an admin's approval:
 - Admin accounts are never affected, and admin emails can't be blocked; manage those under **Admin team**.
 - Unblocking lets them sign in again. Their approval and 2FA are unchanged.
 
+### Screens (digital signage)
+
+Show adverts on any TV or display with a web browser: a smart TV, an Android TV box or Fire Stick, a Raspberry Pi, or a PC.
+
+1. **Media** holds what screens show: **Images** (JPEG, PNG, WebP, GIF), **Videos**, **Documents** (PDFs, shown a page at a time) and **Web Pages** (an address shown full-screen). Audio is for the music station only.
+2. **Screens → Ad playlists**: put items in order and set how many seconds each stays on screen (images 10 s, PDF pages 10 s and web pages 30 s by default; videos play to the end). A playlist loops.
+3. **Screens → Screens**: on the display, open `https://<your-app>/screen`. It shows a 6-character code; enter it with a name and a default playlist. Tap the display once to go full screen. It remembers it's paired through restarts, checks for changes every minute, and keeps playing what it has if the connection drops.
+4. **Screens → Schedules**: rules such as "Lunch offers, weekdays 12:00–14:00, Reception TV". The first matching rule in the list wins; outside every rule a screen plays its default playlist. Times use the station's time zone, and a rule can run past midnight.
+
+- Admins need the **Screens** permission (the super admin has it). The media library is open to admins with **Station** or **Screens**.
+- A display has no user account. Pairing gives it a random key, stored only as a hash; removing the screen revokes the key and the display shows a new code. Codes expire after 15 minutes, and asking for codes is rate-limited.
+- Uploaded images and PDFs are checked by their contents (SVG isn't accepted). Web pages must be `http(s)` addresses and play in a sandboxed frame. Some sites refuse to be shown inside another page; check each one on a screen.
+- Videos start muted if the TV blocks sound until someone taps the screen.
+
+### Files lost on an update
+
+On DigitalOcean App Platform the server's own disk is cleared on every deploy, so uploads must go to Spaces (Settings → Storage).
+
+- While uploads go to the server's disk in production, the Dashboard and Media Library show a warning. On a server whose disk is kept, set `LOCAL_DISK_PERSISTENT=true` to hide it.
+- **Settings → Storage → Move files here** copies every file from earlier locations (such as the server's disk) into the current one, in the background, then removes the old copies.
+- The Media Library checks each file is still there. Missing ones are marked **Missing file**, and the station and screens skip them and keep playing the rest.
+- **Replace file** puts a new file into the same item. It keeps its title and its place in every playlist, so nothing needs deleting or re-adding.
+
 ### Admin roles
 
 - `super_admin` can do everything, including managing the admin team. The seeded account is the super admin.
-- `admin` is a sub-admin with one or more delegated areas (`users.permissions`): **station** (media library, playlist, going live, station source), **listeners** (approvals, deactivation, 2FA resets) and **integrations** (AzuraCast). Every admin can see the Dashboard.
+- `admin` is a sub-admin. The super admin picks an **account type** under Admin team, which sets their delegated areas (`users.permissions`):
+  - **Music and screens** (`station` + `signage`), **Music only** (`station`: music playlists, going live, station source) or **Screens (TV displays) only** (`signage`: ad playlists, schedules, screens), or **Neither**.
+  - The media library follows the account type, on the server too: music accounts see and upload audio and video; screen accounts see and upload images, video, PDFs and web pages. Other kinds are hidden and refused.
+  - **Also manages** adds **listeners** (approvals, deactivation, 2FA resets) and **integrations** (AzuraCast). Every admin can see the Dashboard.
 - Sub-admins are promoted from approved listeners who have set up 2FA, so no invite email is needed. Removing admin rights turns them back into a listener.
 - Role, permissions and approval are read from the database on every request (`requireAuth`, `requirePermission`, `requireApproved`), so changes apply immediately to people already signed in. The UI picks them up within 30 seconds.
 - Sign-up email addresses aren't verified (no email is sent), so check who someone is before approving them.
@@ -218,6 +245,8 @@ See `backend/.env.example` (local defaults) and the table above (production):
 - `STORAGE_DRIVER` - `local` (default) or `s3`; used until a location is saved under Settings
 - `UPLOAD_DIR` - local media folder, and temp space for uploads with `s3` (default `./uploads`, relative to `backend/`)
 - `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` - bucket settings for `STORAGE_DRIVER=s3`; optional `S3_PREFIX` (folder inside the bucket), `S3_REGION`, `S3_FORCE_PATH_STYLE`
+- `LOCAL_DISK_PERSISTENT` - `true` on a server whose disk survives updates, to hide the warning about uploads on the server's disk (never on App Platform)
+- `ALLOW_PRIVATE_INTEGRATION_HOSTS` - `true` lets AzuraCast and storage addresses entered in the dashboard point at private networks (10.x, 192.168.x, localhost). Off by default to stop the server being used to reach internal systems; cloud metadata addresses are always refused
 - `MAX_UPLOAD_MB` - per-file upload limit (default 500)
 - `TRUST_PROXY` - proxy hops in front of the app (default 1)
 - `CLIENT_IP_HEADER` - header with the visitor's IP from your hosting edge (App Platform: `do-connecting-ip`); used by the sign-in rate limit

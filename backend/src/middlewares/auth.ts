@@ -10,6 +10,8 @@ if (process.env.NODE_ENV === "production" && process.env.JWT_SECRET.length < 32)
   throw new Error("JWT_SECRET must be at least 32 characters in production (e.g. `openssl rand -base64 48`).");
 }
 const JWT_SECRET: string = process.env.JWT_SECRET;
+// Only accept the algorithm we sign with, so a token can't pick a weaker one.
+const VERIFY: jwt.VerifyOptions = { algorithms: ["HS256"] };
 
 export interface AuthRequest extends Request {
   user?: { id: number; role: string; email: string; permissions: Permission[]; approvalStatus: ApprovalStatus };
@@ -23,7 +25,7 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
   }
   const token = authHeader.slice(7);
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as any;
+    const payload = jwt.verify(token, JWT_SECRET, VERIFY) as any;
     // Reject 2FA-pending, media and live-stream tokens (they carry a `purpose`
     // claim) so they cannot be used as session tokens.
     if (payload?.purpose || typeof payload?.role !== "string") {
@@ -86,6 +88,14 @@ export function requirePermission(permission: Permission) {
   };
 }
 
+/** Passes with any one of the named permissions (e.g. the media library, shared by station and signage). */
+export function requireAnyPermission(...permissions: Permission[]) {
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (permissions.some(p => req.user?.permissions.includes(p))) { next(); return; }
+    res.status(403).json({ error: "You don't have access to this area" });
+  };
+}
+
 /** Listeners must be approved by an admin before they can listen. Admins always pass. */
 export function requireApproved(req: AuthRequest, res: Response, next: NextFunction) {
   if (!req.user) { res.status(403).json({ error: "Forbidden" }); return; }
@@ -94,7 +104,7 @@ export function requireApproved(req: AuthRequest, res: Response, next: NextFunct
 }
 
 export function generateToken(user: { id: number; role: string; email: string; tokenVersion: number }) {
-  return jwt.sign({ id: user.id, role: user.role, email: user.email, v: user.tokenVersion }, JWT_SECRET, { expiresIn: "12h" });
+  return jwt.sign({ id: user.id, role: user.role, email: user.email, v: user.tokenVersion }, JWT_SECRET, { algorithm: "HS256", expiresIn: "12h" });
 }
 
 export const ADMIN_ROLES = ["admin", "super_admin"];
@@ -103,13 +113,13 @@ export type PendingPurpose = "2fa-verify" | "2fa-setup";
 
 /** Short-lived token proving the password step passed; exchanged for a session after 2FA. */
 export function generatePendingToken(payload: { id: number; purpose: PendingPurpose; tokenVersion: number }) {
-  return jwt.sign({ id: payload.id, purpose: payload.purpose, v: payload.tokenVersion }, JWT_SECRET, { expiresIn: "10m" });
+  return jwt.sign({ id: payload.id, purpose: payload.purpose, v: payload.tokenVersion }, JWT_SECRET, { algorithm: "HS256", expiresIn: "10m" });
 }
 
 export function verifyPendingToken(token: unknown, purpose: PendingPurpose): { id: number; tokenVersion: number } | null {
   if (typeof token !== "string" || !token) return null;
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as any;
+    const payload = jwt.verify(token, JWT_SECRET, VERIFY) as any;
     if (payload?.purpose !== purpose || typeof payload.id !== "number" || typeof payload.v !== "number") return null;
     return { id: payload.id, tokenVersion: payload.v };
   } catch {
@@ -122,13 +132,13 @@ export function verifyPendingToken(token: unknown, purpose: PendingPurpose): { i
  * signed token scoped to one media id instead.
  */
 export function generateMediaToken(mediaId: number) {
-  return jwt.sign({ mid: mediaId, purpose: "media" }, JWT_SECRET, { expiresIn: "6h" });
+  return jwt.sign({ mid: mediaId, purpose: "media" }, JWT_SECRET, { algorithm: "HS256", expiresIn: "6h" });
 }
 
 export function verifyMediaToken(token: unknown, mediaId: number): boolean {
   if (typeof token !== "string" || !token) return false;
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as any;
+    const payload = jwt.verify(token, JWT_SECRET, VERIFY) as any;
     return payload?.purpose === "media" && payload.mid === mediaId;
   } catch {
     return false;
@@ -141,13 +151,13 @@ export function verifyMediaToken(token: unknown, mediaId: number): boolean {
  * allowed in when it connects and while it plays.
  */
 export function generateLiveToken(user: { id: number; tokenVersion: number }) {
-  return jwt.sign({ id: user.id, v: user.tokenVersion, purpose: "live" }, JWT_SECRET, { expiresIn: "6h" });
+  return jwt.sign({ id: user.id, v: user.tokenVersion, purpose: "live" }, JWT_SECRET, { algorithm: "HS256", expiresIn: "6h" });
 }
 
 export function verifyLiveToken(token: unknown): { id: number; tokenVersion: number } | null {
   if (typeof token !== "string" || !token) return null;
   try {
-    const payload = jwt.verify(token, JWT_SECRET) as any;
+    const payload = jwt.verify(token, JWT_SECRET, VERIFY) as any;
     if (payload?.purpose !== "live" || typeof payload.id !== "number" || typeof payload.v !== "number") return null;
     return { id: payload.id, tokenVersion: payload.v };
   } catch {

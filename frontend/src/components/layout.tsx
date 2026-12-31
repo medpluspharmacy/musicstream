@@ -4,7 +4,6 @@ import { useAuth } from "@/hooks/use-auth";
 import {
   LayoutDashboard,
   Radio,
-  Library,
   ListMusic,
   Users,
   ShieldCheck,
@@ -13,6 +12,16 @@ import {
   HardDrive,
   Palette,
   Ban,
+  Folder,
+  FolderOpen,
+  Image as ImageIcon,
+  Video,
+  AudioLines,
+  FileText,
+  Globe,
+  Monitor,
+  ListVideo,
+  CalendarClock,
   LogOut,
   Menu,
   X,
@@ -31,7 +40,12 @@ interface NavItem {
   path: string;
   icon: any;
   access: Access;
+  /** Active only on this exact path, not on paths below it. */
+  exact?: boolean;
 }
+
+const isActivePath = (item: NavItem, location: string) =>
+  location === item.path || (!item.exact && location.startsWith(`${item.path}/`));
 
 interface NavGroup {
   label: string;
@@ -49,11 +63,31 @@ const NAV_STRUCTURE: NavEntry[] = [
   { name: "Dashboard", path: "/dashboard", icon: LayoutDashboard, access: "admin" },
   { name: "Listen", path: "/listen", icon: Radio, access: "everyone" },
   {
-    label: "Station",
-    icon: ListMusic,
+    label: "Media",
+    icon: Folder,
     items: [
-      { name: "Media Library", path: "/media", icon: Library, access: "station" },
+      { name: "All Media", path: "/media", icon: FolderOpen, access: "media", exact: true },
+      { name: "Images", path: "/media/images", icon: ImageIcon, access: "signage" },
+      { name: "Videos", path: "/media/videos", icon: Video, access: "media" },
+      { name: "Audio", path: "/media/audio", icon: AudioLines, access: "station" },
+      { name: "Documents", path: "/media/documents", icon: FileText, access: "signage" },
+      { name: "Web Pages", path: "/media/web-pages", icon: Globe, access: "signage" },
+    ],
+  },
+  {
+    label: "Station",
+    icon: Radio,
+    items: [
       { name: "Playlists", path: "/playlist", icon: ListMusic, access: "station" },
+    ],
+  },
+  {
+    label: "Screens",
+    icon: Monitor,
+    items: [
+      { name: "Ad playlists", path: "/signage/playlists", icon: ListVideo, access: "signage" },
+      { name: "Schedules", path: "/signage/schedules", icon: CalendarClock, access: "signage" },
+      { name: "Screens", path: "/signage/screens", icon: Monitor, access: "signage" },
     ],
   },
   {
@@ -90,9 +124,7 @@ function NavLinks({ user, onNavigate }: NavLinksProps) {
       const next = { ...prev };
       NAV_STRUCTURE.forEach((entry) => {
         if (isGroup(entry)) {
-          const hasActive = entry.items.some(
-            (item) => location === item.path || location.startsWith(`${item.path}/`)
-          );
+          const hasActive = entry.items.some((item) => isActivePath(item, location));
           if (hasActive) next[entry.label] = true;
         }
       });
@@ -116,9 +148,7 @@ function NavLinks({ user, onNavigate }: NavLinksProps) {
           if (visibleItems.length === 0) return null;
 
           const isOpen = openGroups[entry.label] ?? true;
-          const hasActive = visibleItems.some(
-            (item) => location === item.path || location.startsWith(`${item.path}/`)
-          );
+          const hasActive = visibleItems.some((item) => isActivePath(item, location));
 
           return (
             <div key={entry.label} className="pt-1">
@@ -149,7 +179,7 @@ function NavLinks({ user, onNavigate }: NavLinksProps) {
                   >
                     <div className="ml-3 pl-3 border-l-2 border-border space-y-0.5 py-0.5">
                       {visibleItems.map((item) => {
-                        const isActive = location === item.path || location.startsWith(`${item.path}/`);
+                        const isActive = isActivePath(item, location);
                         return (
                           <Link
                             key={item.path}

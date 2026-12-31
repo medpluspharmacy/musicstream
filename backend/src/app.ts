@@ -5,6 +5,8 @@ import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import pinoHttp from "pino-http";
 import { createProxyMiddleware } from "http-proxy-middleware";
 import path from "path";
+import fs from "fs";
+import { createHash } from "crypto";
 import { fileURLToPath } from "url";
 import router from "./routes";
 import { logger } from "./lib/logger";
@@ -54,9 +56,43 @@ app.use(
   }),
 );
 
+const clientDist = path.resolve(__dirname, "../../frontend/dist");
+
+/** Hashes of the inline scripts in the built index.html (the theme script), so CSP can allow just those. */
+function inlineScriptHashes(): string[] {
+  try {
+    const html = fs.readFileSync(path.join(clientDist, "index.html"), "utf8");
+    return [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/g)]
+      .map(m => `'sha256-${createHash("sha256").update(m[1]).digest("base64")}'`);
+  } catch {
+    return [];
+  }
+}
+
+// Content Security Policy for the built app (Vite's dev server injects its own
+// inline scripts, so it stays off in development). Scripts only from here;
+// web pages chosen for screens may be framed; nothing may frame this app.
+const isDev = process.env.NODE_ENV === "development";
 app.use(
   helmet({
-    contentSecurityPolicy: false,
+    contentSecurityPolicy: isDev ? false : {
+      useDefaults: false,
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'", ...inlineScriptHashes()],
+        styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+        fontSrc: ["'self'", "data:", "https://fonts.gstatic.com"],
+        imgSrc: ["'self'", "data:", "blob:"],
+        mediaSrc: ["'self'", "blob:"],
+        connectSrc: ["'self'"],
+        workerSrc: ["'self'", "blob:"],
+        frameSrc: ["https:", "http:"],
+        objectSrc: ["'none'"],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        frameAncestors: ["'self'"],
+      },
+    },
     crossOriginEmbedderPolicy: false,
   }),
 );
@@ -78,6 +114,16 @@ app.use("/api/auth/login", authLimiter);
 app.use("/api/auth/register", authLimiter);
 app.use("/api/auth/forgot-password", authLimiter);
 app.use("/api/auth/2fa", authLimiter);
+
+// A display asking for a pairing code creates a row, so cap how often one address can ask.
+app.use("/api/screen/pair", rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(clientIp(req)),
+  message: { error: "Too many pairing codes from this network. Wait a few minutes and reload." },
+}));
 
 app.use("/api", router);
 
@@ -101,7 +147,6 @@ if (process.env.NODE_ENV === "development") {
 } else {
   // Production: serve the built frontend directly from Express so the API and
   // the SPA are served by the same server.
-  const clientDist = path.resolve(__dirname, "../../frontend/dist");
   app.use(express.static(clientDist));
   app.use((req, res, next) => {
     if (req.method !== "GET" || req.path.startsWith("/api")) return next();
